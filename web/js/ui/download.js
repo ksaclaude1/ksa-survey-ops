@@ -259,16 +259,26 @@ function openWizardRequest(dash) {
     sec.dataset.day = day;
     secs.append(sec);
     [...secs.children].sort((a, b) => (a.dataset.day < b.dataset.day ? -1 : 1)).forEach((s) => secs.append(s));
+    await fillDay(day, p, sec);
+  };
+  const fillDay = async (day, p, sec) => {
     let got;
     try {
       got = await call('iwizard_candidates', { day });
     } catch (e) {
-      if (day !== dash.today) {
-        sec.lastChild.textContent = `이름을 불러오지 못했습니다 — ${apiErrorText(e, { fallback: '다시 시도하세요' })}`;
+      if (picked.get(day) !== p) return;
+      // 12-09: 서버(함수)가 아직 옛 판이어도 오늘은 대시보드가 가진 목록으로(예전 창과 같음).
+      // 12-17 점검: 옛 판(모르는 액션 = bad_request·not_found)일 때만 — 끊김·서버 오류는 대시보드 목록으로 덮지 않고 알린 뒤 [다시 불러오기].
+      if (day === dash.today && (e.code === 'bad_request' || e.code === 'not_found')) {
+        got = { names: [...new Set(dash.submissions.filter((s) => s.state === '완료').map((s) => s.name))], videos: [...new Set(dash.video_done ?? [])] };
+      } else {
+        const again = button('다시 불러오기', () => {
+          sec.lastChild.textContent = '불러오는 중…';
+          fillDay(day, p, sec);
+        }, 'btn sm');
+        sec.lastChild.replaceChildren(`이름을 불러오지 못했습니다 — ${apiErrorText(e, { fallback: '다시 시도하세요' })} `, again);
         return;
       }
-      // 12-09: 서버(함수)가 아직 옛 판이어도 오늘은 대시보드가 가진 목록으로(예전 창과 같음)
-      got = { names: [...new Set(dash.submissions.filter((s) => s.state === '완료').map((s) => s.name))], videos: [...new Set(dash.video_done ?? [])] };
     }
     if (picked.get(day) !== p) return; // 그 사이 날을 끔
     sec.lastChild.remove();
@@ -317,18 +327,23 @@ function openWizardRequest(dash) {
     }
     return li;
   };
+  // 12-17 점검: 날마다 따로(한 날 실패가 다른 날 목록을 지우지 않게 allSettled) + 번호 — 늦게 온 옛 응답이 새 목록을 덮지 않게.
+  let jobsSeq = 0;
   const loadJobs = async () => {
+    const seq = ++jobsSeq;
     const ds = picked.size ? [...picked.keys()].sort() : [dash.today]; // 고른 날들(없으면 오늘)
-    try {
-      const list = (await Promise.all(ds.map((day) => call('iwizard_jobs', { day })))).flat().sort((a, b) => b.id - a.id);
-      jobs.replaceChildren(...(list.length ? list.map((j) => {
-        const li = jobItem(j);
-        if (ds.length > 1) li.prepend(`${j.day} · `);
-        return li;
-      }) : [el('li', 'muted', '고른 날짜 요청이 아직 없습니다')]));
-    } catch (e) {
-      jobs.replaceChildren(el('li', 'muted', `진행 상태를 불러오지 못했습니다 — ${apiErrorText(e, { fallback: '잠시 뒤 다시' })}`));
-    }
+    const got = await Promise.allSettled(ds.map((day) => call('iwizard_jobs', { day })));
+    if (seq !== jobsSeq) return;
+    const fail = got.find((g) => g.status === 'rejected');
+    const list = got.flatMap((g) => (g.status === 'fulfilled' ? g.value ?? [] : [])).sort((a, b) => b.id - a.id);
+    const items = list.map((j) => {
+      const li = jobItem(j);
+      if (ds.length > 1) li.prepend(`${j.day} · `);
+      return li;
+    });
+    if (fail) items.push(el('li', 'muted', `진행 상태를 ${list.length ? '일부 ' : ''}불러오지 못했습니다 — ${apiErrorText(fail.reason, { fallback: '잠시 뒤 다시' })} (10초마다 다시 받습니다)`));
+    else if (!items.length) items.push(el('li', 'muted', '고른 날짜 요청이 아직 없습니다'));
+    jobs.replaceChildren(...items);
   };
   dayBoxes[0].checked = true; // 오늘은 켜 둔다
   openDay(dash.today);

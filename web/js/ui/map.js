@@ -808,8 +808,10 @@ async function captureReport(btn) {
   let stream;
   try {
     stream = await captureStream();
-  } catch {
-    return; // 사람이 취소
+  } catch (e) {
+    if (e?.name === 'NotAllowedError') return; // 사람이 공유 창을 닫음(취소)
+    // 12-17 점검: 취소 말고는 조용히 끝내지 않는다
+    return alertShot(btn, '화면 공유를 시작하지 못했습니다 — 새로고침하고 다시 눌러 주세요');
   }
   document.body.classList.add('map-capturing');
   try {
@@ -819,7 +821,8 @@ async function captureReport(btn) {
     await video.play();
     await captureBody(video, btn);
   } catch (e) {
-    alertShot(btn, `캡처 실패 — ${e?.message || e}`);
+    alertShot(btn, e?.message === 'no_blob' ? '그림이 너무 커서 저장하지 못했습니다 — 더 작게 골라 다시 찍어 주세요'
+      : '캡처하지 못했습니다 — 다시 눌러 주세요'); // 12-17 점검: 영어 오류 글 대신
   } finally {
     document.body.classList.remove('map-capturing');
   }
@@ -865,6 +868,9 @@ async function captureBody(video, btn) {
       cv.getContext('2d').drawImage(shot, r.x * sx, r.y * sy, r.w * sx, r.h * sy, 0, 0, cv.width, cv.height);
     }
     const blob = await new Promise((ok) => cv.toBlob(ok, 'image/png'));
+    if (!blob) throw new Error('no_blob'); // 12-17 점검: 캔버스가 너무 크면 null — 빈 파일 대신 안내
+    // 12-17 점검: 고화질은 조각마다 고정 대기(2.5초) — 망이 느리면 위성 사진이 덜 그려질 수 있다고 알려 둔다
+    if (r.hi) btn.title = '저장했습니다 — 망이 느리면 위성 사진 일부가 덜 그려졌을 수 있습니다(그럼 다시 찍어 주세요)';
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `위클리_${report === 'alley' ? '골목길' : '메인도로'}_${dailyDay}.png`;

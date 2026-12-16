@@ -1,6 +1,6 @@
 // 시작점: 토큰이 있으면 dashboard를 불러 화면을 그리고, 없거나 만료(401)면 로그인 화면.
 // 사이드바·머리줄은 ui/header.js, 위 칸(KPI·일일 조사 완료·오늘 제출)·일일 조사거리는 ui/dashboard.
-import { call, token, onUnauthorized, onChanged, changed } from './api.js';
+import { call, token, onUnauthorized, onChanged, changed, reportError, errDetail } from './api.js';
 import { showLogin, loginMessage } from './session.js';
 import { renderHeader, clearHeader, pageHead, stampText, setCityPct, onAddCityClick, onReimportClick, onSheetImportClick, onSheetCityClick, onUsersClick, onSettingsClick } from './ui/header.js';
 import { openCityImport, openReimport } from './ui/city_import.js';
@@ -69,6 +69,8 @@ function setHashQuiet(h) {
 }
 
 function login() {
+  // 12-17 점검: 401로 오면 열려 있던 대화상자가 로그인 화면을 가렸다 — 먼저 닫는다.
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
   stopPolling();
   current = null;
   resetInstaller(); // 다음에 들어오는 사람에게 앞 사람의 설치 안내 패널이 남지 않게
@@ -650,7 +652,7 @@ async function reload(cityId, force = false) {
     next = await load(cityId, force);
   } catch (e) {
     if (seq !== reloadSeq) return;
-    if (e.code === 'unauthorized') return; // onUnauthorized가 로그인 화면으로 보냈다
+    if (e.code === 'unauthorized' || e.status === 401) return; // onUnauthorized가 로그인 화면으로 보냈다
     if (force && e.code !== 'not_found') return;
     // 보던 도시가 지워졌다(Task 25 도시 삭제 — 이 화면이든 다른 관리자든) → 첫 도시로. 띠만 띄우면 폴링이 계속 404.
     if (e.code === 'not_found' && cityId != null) {
@@ -735,7 +737,7 @@ async function start(loginName) {
       dash = await loadStart();
     }
   } catch (e) {
-    if (e.code === 'unauthorized') return;
+    if (e.code === 'unauthorized' || e.status === 401) return;
     return showFatalError(e);
   }
 
@@ -776,6 +778,28 @@ addEventListener('load', () => {
       href: `https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2-dynamic-subset/PretendardVariable.subset.${n}.woff2` }));
   }
 }, { once: true });
+
+// 12-17 점검: 다른 탭에서 로그인·로그아웃하면(토큰이 바뀜) 이 탭도 새로 시작 — 토큰이 없으면 start()가 로그인 화면으로.
+addEventListener('storage', (e) => {
+  if (e.key === 'ksa_token' && e.newValue !== e.oldValue) location.reload();
+});
+
+// 12-17 점검: 어디서도 안 잡힌 오류 — 조용히 넘기지 않고 띠 하나(화면은 그대로) + 관리자에게 알림. 401은 로그인 화면이 처리.
+let crashBar = null;
+function onCrash(err) {
+  if (err?.code === 'unauthorized' || err?.status === 401 || err?.code === 'cancelled') return;
+  if (!crashBar) {
+    crashBar = el('div', 'load-banner');
+    crashBar.setAttribute('role', 'alert');
+    crashBar.append(el('span', null, '예상치 못한 오류가 났습니다 — 새로고침해 주세요(계속되면 관리자에게 자동으로 알렸습니다)'),
+      button('새로고침', () => location.reload()), button('닫기', () => (crashBar.hidden = true)));
+    banner.after(crashBar);
+  }
+  crashBar.hidden = false;
+  reportError('웹 화면(처리 안 된 오류)', '예상치 못한 오류가 났습니다', errDetail(err));
+}
+addEventListener('unhandledrejection', (e) => onCrash(e.reason));
+addEventListener('error', (e) => e.error && onCrash(e.error)); // 리소스 로딩 오류(e.error 없음)는 뺀다
 
 onUnauthorized(login);
 start();

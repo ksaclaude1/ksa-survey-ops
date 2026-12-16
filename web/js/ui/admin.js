@@ -2,8 +2,9 @@
 // onSettingsClick, main.js가 연다)에서 연다. city_import.js/sheet_import.js/dashboard.js의 조사기간
 // 대화상자와 같은 이유로 document.body에 붙는다(main.js가 60초마다 #app-header·#app를 다시 그려도 영향 없음).
 import { el, button, captureFocus, restoreFocus, notice } from './dom.js';
-import { call } from '../api.js';
+import { call, reportError, errDetail } from '../api.js';
 import { apiErrorText } from './errors.js';
+import { riyadhTime } from './failure_log.js';
 import { REFRESH_EVENT } from './dashboard.js';
 import { parseNames } from '../lib/names.js';
 import { installerAdminField, etcBaseAdminField } from './installer.js';
@@ -601,7 +602,9 @@ export function botUsersField() {
     el('p', 'field-note', 'ID = 텔레그램에서 봇에게 /start 를 보내면 나오는 숫자. 단톡방에서는 @봇이름 또는 /로 시작해 부릅니다. [명령 가능] = 계산 다시·ETC 병합·iWizard·N1 요청을 시킬 수 있음(관리자만, 실행 전 "예" 확인)'));
   const rows = [];
   let keep = []; // 리뷰: 목록에 안 보이는 사람(숨김 등)의 저장 줄은 그대로 둔다(통째 저장에서 지워지지 않게)
-  call('bot_users_get').then(({ rows: saved, users }) => {
+  loadList(msg, () => call('bot_users_get'), ({ rows: saved, users }) => {
+    table.replaceChildren();
+    rows.length = 0;
     const by = new Map(saved.map((r) => [r.name, r]));
     const shown = new Set(users.map((u) => u.name));
     keep = saved.filter((r) => !shown.has(r.name));
@@ -631,7 +634,7 @@ export function botUsersField() {
       rows.push({ name: u.name, on, tg, cmd });
     }
     saveBtn.disabled = false;
-  }, (e) => (msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '목록을 못 읽었습니다' })));
+  });
 
   async function save() {
     msg.textContent = '';
@@ -670,7 +673,9 @@ export function botGroupsField() {
   box.append(el('label', null, '허가한 단톡방'), list, saveBtn, msg,
     el('p', 'field-note', '단톡방에서 봇에게 /start 를 보내면 여기 나타납니다. 켠 방은 등록 안 한 사람도 질문·현황·/weekly를 쓸 수 있습니다(데이터 읽기 — 외부 사람이 없는 방만 켜세요). 명령·PC로 받기·올리기는 등록된 사람만.'));
   const rows = [];
-  call('bot_groups_get').then((groups) => {
+  loadList(msg, () => call('bot_groups_get'), (groups) => {
+    list.replaceChildren();
+    rows.length = 0;
     if (!groups.length) list.append(el('p', 'field-note', '아직 봇이 불린 단톡방이 없습니다'));
     for (const g of groups) {
       const on = el('input');
@@ -683,7 +688,7 @@ export function botGroupsField() {
       rows.push({ id: Number(g.chat_id), on });
     }
     saveBtn.disabled = false;
-  }, (e) => (msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '목록을 못 읽었습니다' })));
+  });
 
   async function save() {
     msg.textContent = '';
@@ -700,6 +705,63 @@ export function botGroupsField() {
   return box;
 }
 
+// 12-17 점검: 목록 불러오기 — 받은 뒤 그리다 난 오류도 잡고(.then(ok, err)는 ok 안의 오류를 놓쳤다), 실패하면 [다시 불러오기].
+// draw는 다시 불러도 되게 자기 칸을 먼저 비운다. 코드 없는 오류(그리기 버그)는 관리자에게도 알린다.
+// always = [다시 불러오기]를 늘 보인다(문제 기록).
+export function loadList(msg, get, draw, always = false) {
+  const again = button('다시 불러오기', () => go(), 'btn sm');
+  again.hidden = !always;
+  msg.after(again);
+  async function go() {
+    again.hidden = !always;
+    msg.textContent = '';
+    try {
+      draw(await get());
+    } catch (e) {
+      if (!e?.code) reportError('설정 — 목록 그리기', '설정 목록을 그리지 못했습니다', errDetail(e));
+      msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '목록을 못 읽었습니다' });
+      again.hidden = false;
+    }
+  }
+  go();
+}
+
+/** 12-17 「문제 기록」: 웹·업로더 등이 error_report로 알린 오류(서버가 30분 묶음) — 최근 것 먼저, 안 푼 줄엔 [풀었음]. */
+export function errorsField() {
+  const box = el('div', 'field');
+  const list = el('div', 'bot-users');
+  const msg = el('p', 'dlg-msg');
+  msg.setAttribute('role', 'alert');
+  box.append(el('label', null, '문제 기록'), msg, list,
+    el('p', 'field-note', '화면·업로더에서 저절로 알린 오류입니다(같은 오류는 30분에 한 번 텔레그램으로). 고친 뒤 [풀었음]을 누르세요'));
+  loadList(msg, () => call('errors_get'), (rows) => {
+    list.replaceChildren();
+    if (!rows.length) list.append(el('p', 'field-note', '알린 오류가 없습니다'));
+    for (const r of [...rows].sort((a, b) => String(b.last_at).localeCompare(String(a.last_at)))) {
+      const line = el('div', 'bot-user');
+      const head = [r.source, r.who, r.place].filter(Boolean).join(' · ');
+      line.append(el('div', null, `${head} — ${r.message ?? ''}${r.count > 1 ? ` ×${r.count}` : ''} (${riyadhTime(r.last_at)})`));
+      if (r.detail) line.append(el('div', 'field-note', r.detail));
+      if (r.resolved) line.append(el('span', 'field-note', '풀었음'));
+      else {
+        const done = button('풀었음', async () => {
+          done.disabled = true;
+          try {
+            await call('errors_resolve', { id: r.id }, { key: `errors_resolve:${r.id}` });
+            done.replaceWith(el('span', 'field-note', '풀었음'));
+          } catch (e) {
+            msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '[풀었음]을 저장하지 못했습니다 — 다시 눌러 주세요' });
+            done.disabled = false;
+          }
+        }, 'btn sm');
+        line.append(done);
+      }
+      list.append(line);
+    }
+  }, true);
+  return box;
+}
+
 /** 이름 체크 칸 묶음 — {action}_get → {names, users}, 저장 = {action}_set {names}. */
 function pickNamesField({ label, aria, action, save: saveLabel, note }) {
   const box = el('div', 'field');
@@ -711,7 +773,8 @@ function pickNamesField({ label, aria, action, save: saveLabel, note }) {
   const saveBtn = button(saveLabel, () => save(), 'btn sm');
   saveBtn.disabled = true;
   box.append(el('label', null, label), group, saveBtn, msg, el('p', 'field-note', note));
-  call(`${action}_get`).then(({ names, users }) => {
+  loadList(msg, () => call(`${action}_get`), ({ names, users }) => {
+    group.replaceChildren();
     for (const u of users) {
       const lab = el('label');
       const cb = el('input');
@@ -722,7 +785,7 @@ function pickNamesField({ label, aria, action, save: saveLabel, note }) {
       group.append(lab);
     }
     saveBtn.disabled = false;
-  }, (e) => (msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '목록을 못 읽었습니다' })));
+  });
 
   async function save() {
     msg.textContent = '';
@@ -786,6 +849,7 @@ export function openSettings(dash) {
     statusTabField(), // 12-15: 업로더 [현황] 탭 볼 관리자
     botUsersField(), // 12-16: 텔레그램 비서 쓸 사람·ID·명령 가능
     botGroupsField(), // 12-16: 허가한 단톡방(등록 안 한 사람도 보기 기능)
+    errorsField(), // 12-17: 문제 기록(error_report로 알린 오류)
   );
   dlg.append(head, body);
 
@@ -802,13 +866,18 @@ export function openSettings(dash) {
       return;
     }
     saveBtn.disabled = true;
+    let deadlineSaved = false;
     try {
       await call('settings_set', { key: 'deadline', value: input.value }, { key: 'settings_set' });
+      deadlineSaved = true;
       if (sheetId && sheetId !== (dash.sheet_id ?? '')) await call('sheet_id_set', { sheet_id: sheetId }, { key: 'sheet_id_set' });
       notifyRefresh();
       dlg.close();
     } catch (e) {
-      msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', bad_request: '마감 시각·시트 ID를 다시 확인해 주세요' });
+      // 12-17 점검: 마감 시각은 저장됐고 시트 ID만 실패했을 수 있다 — 그래도 화면을 새로 받고, 어느 쪽이 됐는지 말한다.
+      if (deadlineSaved) notifyRefresh();
+      const why = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', bad_request: '마감 시각·시트 ID를 다시 확인해 주세요' });
+      msg.textContent = deadlineSaved ? `마감 시각은 저장했습니다 · 시트 ID는 저장하지 못했습니다: ${why}` : why;
       saveBtn.disabled = false;
     }
   }

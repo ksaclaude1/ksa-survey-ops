@@ -99,6 +99,16 @@ export function noticeFileName(label, now = Date.now(), rand = Math.random()) {
   return `n${now.toString(36).padStart(8, '0')}${Math.floor(rand * 36 ** 4).toString(36).padStart(4, '0')}_${safe}`;
 }
 
+/** 12-17 점검: 공지 올리기·고치기 실패 문구 — 코드 없는 오류는 파일 읽기(md5Blob)에서 난 것. */
+export function saveErrorText(e) {
+  if (!e?.code) return '파일을 읽지 못했습니다 — 파일이 그대로 있는지 확인하고 다시 붙여 주세요';
+  return apiErrorText(e, {
+    too_large: '파일이 너무 큽니다(한 개 50 MB까지) — 그 파일을 빼고 다시 올려 주세요',
+    md5_mismatch: '파일이 올라가다 깨졌습니다 — [올리기]를 다시 눌러 주세요',
+    forbidden: '관리자만 공지를 올리거나 고칠 수 있습니다',
+  });
+}
+
 /** 파일 하나를 공지첨부 폴더로(이미 같은 이름·md5면 서버가 skip). onProgress(0~1). */
 async function uploadNoticeFile(file, name, onProgress = () => {}) {
   const md5 = await md5Blob(file);
@@ -304,6 +314,9 @@ export function openNotices(me, onSeen = () => {}, opts = {}) {
           t.focus();
           return;
         }
+        // 12-17 점검: 올리는 동안 칸·버튼을 막는다(두 번 눌러 공지가 둘 생기던 길) — 끝나면 성공·실패 상관없이 풂.
+        const ctrls = [...f.querySelectorAll('button, input, select, textarea')];
+        for (const x of ctrls) x.disabled = true;
         return run(async () => {
           const up = [];
           for (const [i, f] of adds.entries()) {
@@ -312,8 +325,11 @@ export function openNotices(me, onSeen = () => {}, opts = {}) {
             up.push({ name, label: f.name.slice(-120), size: f.size });
           }
           msg.textContent = '';
-          await call('notice_save', { id: n?.id ?? null, category: c.value, title: t.value, body: b.value, pinned: pin.checked, files: [...keep, ...up] });
-        }, true);
+          await call('notice_save', { id: n?.id ?? null, category: c.value, title: t.value, body: b.value, pinned: pin.checked, files: [...keep, ...up] },
+            { key: 'notice_save' });
+        }, true, saveErrorText).finally(() => {
+          for (const x of ctrls) x.disabled = false;
+        });
       }, 'btn primary sm'),
       button('취소', () => formBox.replaceChildren(), 'btn sm'),
     );
@@ -322,14 +338,14 @@ export function openNotices(me, onSeen = () => {}, opts = {}) {
     t.focus();
   }
 
-  async function run(fn, closeForm = false) {
+  async function run(fn, closeForm = false, errText = apiErrorText) {
     msg.textContent = '';
     try {
       await fn();
       if (closeForm) formBox.replaceChildren();
       await load();
     } catch (e) {
-      msg.textContent = apiErrorText(e);
+      msg.textContent = errText(e);
     }
   }
 
