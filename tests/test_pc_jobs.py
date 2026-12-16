@@ -31,7 +31,9 @@ class B:
         return {'city_id': 3, 'city': '리야드', 'days': [{'day': '2026-12-16', 'size': 9}, {'day': '2026-12-15', 'size': 7}]}
 
     def shp_list(self, day):
-        return {'files': [{'id': 'shp-a', 'path': f'{day.replace("-", "")}_SHP/가/a.shp', 'size': 1, 'md5': 'm'}], 'access_token': 't'}
+        if not (len(day) == 8 and day.isdigit()):  # 서버(validateDownloadDay)처럼 — 'YYYY-MM-DD'는 400
+            raise ctl.BrokerError('bad', 400)
+        return {'files': [{'id': 'shp-a', 'path': f'{day}_SHP/가/a.shp', 'size': 1, 'md5': 'm'}], 'access_token': 't'}
 
     def pc_job_files(self, id):
         return [{'name': 'weekly_20261215_3_main.png', 'data': base64.b64encode(b'PNG').decode()}]

@@ -180,12 +180,12 @@ def _pc_fetch(broker, job: dict, root: str) -> str:
         names = control_info.extract_flat(control_info.fetch_zip(broker, st['city_id'], day, int(hit['size'])), dest)
         return f'{dest} ({len(names)}개)'
     if kind == 'shp':
-        listing = broker.shp_list(day)
+        listing = broker.shp_list(ymd)  # 12-16: 서버는 'YYYYMMDD'만(버튼과 같게) — 'YYYY-MM-DD'면 400(SHP 1·4번)
         if not listing.get('files'):
             raise UserError(f'{day} iWizard SHP가 아직 없습니다(추출 전)')
         dest = base or root
         os.makedirs(dest, exist_ok=True)
-        n = _pc_pull(listing, lambda: broker.shp_list(day), dest, str(jid))
+        n = _pc_pull(listing, lambda: broker.shp_list(ymd), dest, str(jid))
         return f'{os.path.join(dest, f"{ymd}_SHP")} ({n}개)' + (' ⚠ 빠진 짝 파일 있음' if listing.get('incomplete') else '')
     if kind == 'weekly':
         files = broker.pc_job_files(jid)
