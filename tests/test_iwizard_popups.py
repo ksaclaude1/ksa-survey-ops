@@ -78,6 +78,24 @@ def test_close_wizard_closes_popup_then_kills_if_close_fails():
     assert popup.buttons[0].clicked >= 1 and main.app.killed
 
 
+def test_close_wizard_false_when_kill_fails(monkeypatch):
+    from ci import iwizard_shp as s
+    main = W(1, 'iWizard')
+
+    class Stuck(App):
+        def is_process_running(self):
+            return True
+        def kill(self):
+            raise OSError('access denied')
+
+    main.app = Stuck([main])
+    main.close = lambda: None
+    t = [0.0]
+    monkeypatch.setattr(s.time, 'sleep', lambda n: t.__setitem__(0, t[0] + n))
+    monkeypatch.setattr(s.time, 'monotonic', lambda: t[0])
+    assert s.close_wizard(main) is False
+
+
 def test_no_popup_returns_false():
     main = W(1, 'iWizard')
     main.app = App([main])
