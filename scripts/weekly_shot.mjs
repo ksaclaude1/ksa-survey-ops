@@ -44,8 +44,21 @@ async function shoot() {
     const page = await ctx.newPage();
     page.setDefaultTimeout(60_000);
     await page.goto(`${SITE}/#city=${CITY}&view=map`);
-    await page.getByLabel('이름').selectOption(env.SHOT_NAME);
-    await page.getByLabel('PIN').fill(env.SHOT_PIN);
+    // 12-16: 이름 목록(활성·숨기지 않은 계정)에 없으면 60초 기다리다 'Timeout'만 남았다 — 무엇이 문제인지 바로 알리게
+    // 12-16(사용자 「관리자는 그냥 열어줘야지」): 숨은 admin은 목록에 없고 [admin 로그인](PIN만)으로 — 웹 session.js와 같은 길
+    if ((env.SHOT_NAME ?? '').trim().toLowerCase() === 'admin') {
+      await page.getByRole('button', { name: 'admin 로그인' }).click();
+      await page.getByLabel('admin PIN', { exact: false }).fill(env.SHOT_PIN);
+    } else {
+      const pick = page.getByLabel('이름');
+      await page.waitForFunction(() => (document.querySelector('select')?.options.length ?? 0) > 1, null, { timeout: 30_000 }).catch(() => {});
+      const listed = await pick.evaluate((s) => [...s.options].map((o) => o.value || o.textContent.trim())).catch(() => []);
+      if (!listed.includes(env.SHOT_NAME)) {
+        throw new Error('캡처 계정 이름이 로그인 목록에 없습니다(아직 안 만듦·숨김·비활성·오타) — 웹 [사용자 관리]에서 확인하고 gh secret set WEEKLY_SHOT_NAME으로 다시 넣어 주세요(숨은 관리자는 admin)');
+      }
+      await pick.selectOption(env.SHOT_NAME);
+      await page.getByLabel('PIN').fill(env.SHOT_PIN);
+    }
     await page.getByRole('button', { name: '들어가기' }).click();
     await page.locator('.stage').waitFor();
     // 12-16(사용자 「리야드 외 다른 지역 선택이 안되고」): 로그인하면서 그 계정 기본 도시로 바뀐다 — 로그인을 둔 채
