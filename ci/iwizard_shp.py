@@ -37,6 +37,14 @@ def ok_buttons(dialog):
             if b.window_text().replace('&', '').strip().startswith(('확인', 'OK', 'Ok'))]
 
 
+def open_windows(window):
+    """12-17 점검: 지금 떠 있는 팝업들의 글(로그·알림용). 못 읽어도 예외 없이 이유를 글로."""
+    try:
+        return ' | '.join(' / '.join(dialog_texts(d))[:200] for d in popups(window)) or '(팝업 없음)'
+    except Exception as exc:
+        return f'(창 목록을 읽지 못함: {type(exc).__name__})'
+
+
 def close_popup(window, seconds=30):
     """12-01: 로그로 정상 종료를 확인한 뒤 뜨는 완료 팝업을 [확인]으로 닫아야 다음 단계·다음 작업이 진행된다.
     닫았으면 True. 12-03: Enter 대비책은 뺐다 — 시험에서 콤보 목록(차수 1~50)에 Enter가 갔다(엉뚱한 곳을 누를 위험)."""
@@ -49,13 +57,16 @@ def close_popup(window, seconds=30):
                 buttons[0].invoke()
                 return True
         time.sleep(1)
+    # 12-17 점검: 못 닫았으면 그때 떠 있던 창을 남긴다(어디서 멈췄는지 agent.log로 알 수 있게)
+    logging.info('확인 단추 있는 팝업을 %s초 안에 못 찾음 — 열린 창: %s', seconds, open_windows(window))
     return False
 
 
 def close_wizard(window):
     """12-01: 업로드·추출·Drive 올리기가 다 끝나면 iWizard를 닫는다(실패 때는 확인하도록 남겨 둔다).
     12-03(사용자 「작업 완료 팝업 끄고 iwizard도 꺼줘」): 남은 팝업이 있으면 close()가 막혀 예외를 삼키고 iWizard가 남았다 —
-    팝업 먼저 닫고, 무엇이 실패해도 15초 안에 안 꺼지면 강제 종료."""
+    팝업 먼저 닫고, 무엇이 실패해도 15초 안에 안 꺼지면 강제 종료.
+    12-17 점검: 꺼졌으면 True, 강제 종료도 안 되면 로그 남기고 False(부르는 쪽이 관리자에게 알린다)."""
     try:
         close_popup(window, seconds=3)
         window.close()
@@ -76,7 +87,14 @@ def close_wizard(window):
         try:
             window.app.kill()
         except Exception:
-            pass  # 이미 닫혔으면 그만
+            logging.warning('iWizard 강제 종료 실패', exc_info=True)  # 이미 닫혔으면 아래에서 True
+    try:
+        if not window.app.is_process_running():
+            return True
+    except Exception:
+        logging.warning('iWizard가 꺼졌는지 확인 못 함', exc_info=True)
+    logging.error('iWizard를 끄지 못함(강제 종료도 실패) — 랩탑에서 직접 닫아야 함')
+    return False
 
 
 class AgentBroker(Broker):
