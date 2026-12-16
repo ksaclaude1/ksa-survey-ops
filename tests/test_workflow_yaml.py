@@ -177,13 +177,11 @@ def test_etc_merge_review_32_m1_m2():
 
 def test_digging_triggers_and_hardening():
     y = _read('.github/workflows/digging.yml')
-    assert 'types: [digging, digging_cron]' in y and 'workflow_dispatch:' in y
-    # 182차: Supabase pg_cron이 보내는 digging_cron도 schedule처럼 --if-not-done
+    # 12-16(사용자 「1번도 하고」 — Actions 사용량 줄이기, OCI 원본 경로 사라짐): 자동(schedule·digging_cron)은 멈춤 — [지금 받기]·손으로만.
+    # 되살리면(주석의 두 줄) 아래 두 줄도 예전 것(cron 다섯 개·digging_cron)으로.
+    assert '    types: [digging]\n' in y and 'workflow_dispatch:' in y
+    assert not re.search(r'^\s*schedule:', y, re.MULTILINE) and not re.search(r"^\s*- cron:", y, re.MULTILINE)
     assert '[ "$EVENT_ACTION" = digging_cron ]' in y and 'EVENT_ACTION: ${{ github.event.action }}' in y
-    for c in ('7 2', '22 2', '37 2', '52 2'):  # 142차: 05:07~05:52 리야드(원본 05:00 뒤, 6시 전에 끝나게 — 정각 피해 여러 번)
-        assert f"cron: '{c} * * *'" in y, c
-    assert "cron: '30 3 * * *'" not in y
-    assert "cron: '30 6 * * *'" in y  # 리뷰 m8: 09:30 리야드 다시 — 오늘 이미 완료면 건너뜀
     assert '--if-not-done' in y and 'EVENT_NAME: ${{ github.event_name }}' in y and '[ "$EVENT_NAME" = schedule ]' in y
     assert 'runs-on: ubuntu-latest' in y and 'timeout-minutes: 45' in y
     assert 'group: digging' in y and 'cancel-in-progress: false' in y

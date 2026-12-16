@@ -991,15 +991,24 @@ class Controller:
                     pass
         threading.Thread(target=beats, daemon=True).start()
         try:
-            result = self._pc_upload(job) if job.get('kind') == 'upload' else _pc_fetch(broker, job, root)
+            if job.get('kind') == 'upload':
+                result = self._pc_upload(job)
+            else:
+                result, why = self._pc_romio(broker, job)
+                if result is None:
+                    result = _pc_fetch(broker, job, root) + (f' — {why}' if why else '')
             stop.set()
             broker.pc_job_update(job['id'], 'done', result=result)
             logging.getLogger(LOGGER_NAME).info('텔레그램 받기 %s번 끝: %s', job['id'], job.get('kind'))
         except Exception as e:  # noqa: BLE001 — 이유를 서버(→ 텔레그램)로. 경로·토큰이 섞일 수 있어 가린다
             stop.set()
             from ci.redact import redact
-            reason = e.args[0] if isinstance(e, UserError) and e.args else f'받기 실패({type(e).__name__})'
-            logging.getLogger(LOGGER_NAME).warning('텔레그램 받기 %s번 실패: %s', job['id'], type(e).__name__)
+            # 12-16: 'BrokerError'만으로는 원인을 몰랐다(SHP 1번) — 서버 답의 종류·상태를 같이
+            reason = (e.args[0] if isinstance(e, UserError) and e.args
+                      else f'받기 실패(서버 {e.kind} {e.status or ""}) — {_download_error(e)}' if isinstance(e, BrokerError)
+                      else f'받기 실패({type(e).__name__})')
+            logging.getLogger(LOGGER_NAME).warning('텔레그램 받기 %s번 실패: %s %s %s', job['id'], type(e).__name__,
+                                                   getattr(e, 'kind', ''), getattr(e, 'status', ''))
             try:
                 broker.pc_job_update(job['id'], 'failed', error=redact(str(reason))[:500])
             except Exception:  # noqa: BLE001
@@ -1008,6 +1017,39 @@ class Controller:
             stop.set()
             with self._mu:
                 self.pc_busy = False
+
+    def _pc_romio(self, broker, job: dict) -> tuple[str | None, str | None]:
+        """12-16(사용자 「etc나 통제정보는 업로더에 기본으로 등록한 폴더에 자동으로」): 폴더를 따로 안 정했으면 버튼과 같은 자리 —
+        ETC = ROMIO\\DB\\etc.db(백업 뒤 덮어쓰기), 통제정보 = ROMIO\\shape. → (결과 한 줄, None). 그 자리에 못 넣으면 (None, 이유) —
+        ROMIO 없음 · 안 올린 etc.db 입력이 있음(12-09 사고 — 덮어쓰지 않는다) · 그날이 가장 최근 통제정보가 아님 → 받는 곳에."""
+        kind = job.get('kind')
+        if kind not in ('etc', 'control') or job.get('folder'):
+            return None, None
+        with self._mu:
+            romio = self.romio or self.cfg.get('romio')
+            if not romio or not os.path.isdir(romio):
+                return None, 'ROMIO 폴더가 정해지지 않아 받는 곳에 저장'
+            if kind == 'etc':
+                if self.etc_busy:
+                    raise UserError(ETC_GET_BUSY)
+                if not self._etc_auto_ok():
+                    return None, '이 PC etc.db에 아직 안 올린 입력이 있어 덮어쓰지 않고 받는 곳에 저장'
+                self.etc_busy, self.etc_note, self._etc_pending = True, None, False
+            else:
+                if self.ci_busy:
+                    raise UserError(CI_GET_BUSY)
+                self.ci_busy, self.etc_note = True, None
+        if kind == 'etc':
+            ok = self._etc_get_work(broker, romio, job['day'].replace('-', ''))
+        else:
+            ok = self._ci_get_work(broker, romio, job['day'])
+        with self._mu:
+            note = self.etc_note
+        if ok:
+            return note, None
+        if kind == 'control':  # 그날이 가장 최근 것이 아니면 ROMIO\shape(지금 쓰는 것)를 옛날 것으로 바꾸지 않는다
+            return None, 'ROMIO\\shape에는 가장 최근 통제정보만 넣어 받는 곳에 저장'
+        raise UserError(note or ETC_GET_FAILED)
 
     def n1_poll(self) -> bool:
         """켜져 있고 쉬는 중이면 대기 요청 하나를 가져가 올린다 → 가져갔으면 True. 가져간 뒤 시작을 못 하면 그 요청을 실패로 닫는다."""
@@ -1364,8 +1406,8 @@ class Controller:
                 self.ci_busy = False
             raise
 
-    def _ci_get_work(self, broker: Broker, romio: str, only_day: str | None = None) -> None:
-        note, last = CI_GET_FAILED, None
+    def _ci_get_work(self, broker: Broker, romio: str, only_day: str | None = None) -> bool:
+        note, last, ok = CI_GET_FAILED, None, False
         dest = os.path.join(romio, 'shape')
         try:
             st = broker.control_info_mine()
@@ -1374,12 +1416,12 @@ class Controller:
                 note = CI_GET_NONE if not ci else CI_NOT_YET.format(day=only_day[5:])
                 if ci:
                     last = ci[1][5:]
-                return
+                return False
             city_id, day, size = ci
             names = control_info.extract_flat(control_info.fetch_zip(broker, city_id, day, size), dest)
             gone, stuck = control_info.remove_older(dest, day)  # 다 푼 뒤에만 — 받기 실패면 옛 파일이 그대로 남는다
             old = (CI_OLD_REMOVED.format(n=gone) if gone else '') + (CI_OLD_STUCK.format(n=stuck) if stuck else '')
-            note, last = CI_GET_DONE.format(day=day[5:], n=len(names), old=old, path=dest), day[5:]
+            note, last, ok = CI_GET_DONE.format(day=day[5:], n=len(names), old=old, path=dest), day[5:], True
             with self._mu:
                 self._ci_got = day
         except PermissionError:
@@ -1394,6 +1436,7 @@ class Controller:
                 if last:
                     self._ci_last = last
                     self._keep_last()
+        return ok
 
     def _vdb_view(self) -> dict:
         """_mu 안. 152차 [영상조사DB] 탭: 고른 폴더(조사DB와 같은 구조) 한 줄 — [조사 날짜]·[등록할 조사자]·올릴 파일 수·상태."""
@@ -1502,8 +1545,8 @@ class Controller:
             with self._mu:
                 self.vdb_busy = False
 
-    def _etc_get_work(self, broker: Broker, romio: str, today: str) -> None:
-        note = ETC_GET_FAILED
+    def _etc_get_work(self, broker: Broker, romio: str, today: str) -> bool:
+        note, ok = ETC_GET_FAILED, False
         db_dir = os.path.join(romio, 'DB')
         full = os.path.join(db_dir, 'etc.db')
         tmp = os.path.join(db_dir, '.ksa_etc_get')  # 다 받고 md5가 맞을 때만 etc.db와 바꿔 끼운다
@@ -1515,7 +1558,7 @@ class Controller:
                     break
             else:
                 note = ETC_GET_NONE
-                return
+                return False
             listing = {'files': [{'id': f['id'], 'path': 'etc.db', 'size': f['size'], 'md5': f['md5']}],
                        'access_token': f['access_token']}
             relist = lambda: broker.etc_merged_file(f'{day[:4]}-{day[4:6]}-{day[6:]}') or {'access_token': ''}
@@ -1527,9 +1570,9 @@ class Controller:
                     _backup_etc(full)
                 except OSError:
                     note = ETC_BACKUP_FAILED.format(path=full)
-                    return
+                    return False
                 os.replace(os.path.join(tmp, 'etc.db'), full)
-                note = ETC_GET_DONE.format(day=f'{day[4:6]}-{day[6:]}', path=full)
+                note, ok = ETC_GET_DONE.format(day=f'{day[4:6]}-{day[6:]}', path=full), True
                 with self._mu:
                     self._etc_got, self._etc_last = today, f'{day[4:6]}-{day[6:]}'
                     self._keep_last()
@@ -1544,6 +1587,7 @@ class Controller:
             shutil.rmtree(tmp, ignore_errors=True)
             with self._mu:
                 self.etc_busy, self.etc_note = False, note
+        return ok
 
     # ---------- 버튼 ----------
     def romio_running(self) -> bool:

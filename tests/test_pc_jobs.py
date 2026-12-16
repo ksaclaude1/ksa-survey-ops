@@ -116,7 +116,7 @@ def test_poll_runs_job_and_reports(env, tmp_path, monkeypatch):
     assert c.pc_poll() is True
     target, args = [r for r in ran if r[0].__name__ == '_pc_work'][0]
     target(*args)
-    assert b.updates[-1][:2] == (7, 'done') and b.updates[-1][2].endswith('20261215_ETC_병합본.db')
+    assert b.updates[-1][:2] == (7, 'done') and b.updates[-1][2].endswith('20261215_ETC_병합본.db — ROMIO 폴더가 정해지지 않아 받는 곳에 저장')
     b.job = job('etc', id=8, day='2026-12-14')
     ran.clear()
     c.pc_poll()
@@ -168,6 +168,60 @@ def test_1216_upload_job_runs_normal_upload_and_reports(tmp_path, monkeypatch):
     assert c._day() == '20261214'
     with pytest.raises(ctl.UserError):
         c._pc_upload({'id': 6, 'kind': 'upload', 'day': '2026-11-01'})  # 14일 넘게 전(set_day가 막음)
+
+
+def test_1216_etc_control_go_to_romio_like_buttons(env, monkeypatch):
+    """12-16 사용자 「etc나 통제정보는 업로더에 기본으로 등록한 폴더에 자동으로」: 폴더를 안 정했으면 버튼과 같은 자리 —
+    ETC = ROMIO\\DB\\etc.db(백업 뒤), 통제정보 = ROMIO\\shape. 안 올린 etc.db 입력 · 가장 최근이 아닌 통제정보 · /받기 폴더 → 받는 곳."""
+    from uploader import config, control_info
+    romio, root = env / 'ROMIO', str(env / 'dl')
+    (romio / 'DB').mkdir(parents=True)
+    zips = {}
+    for day in ('2026-12-15', '2026-12-16'):
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, 'w') as f:
+            f.writestr(f'dig_{day.replace("-", "")}.shp', day)
+        zips[day] = z.getvalue()
+    monkeypatch.setattr(control_info, 'fetch_zip', lambda b, city, day, size: zips[day])
+    b = B()
+    c = _controller(env, monkeypatch, b)
+    c.cfg.update(romio=str(romio), download_root=root)
+    config.save(c.sd, c.cfg)
+    etc = romio / 'DB' / 'etc.db'
+
+    c._pc_work(b, job('etc', id=1), root)  # etc.db 없음 → 바로 ROMIO에
+    assert b.updates[-1][:2] == (1, 'done') and '덮어썼습니다' in b.updates[-1][2]
+    assert etc.read_bytes() == b'etc-2026-12-15'
+    c._pc_work(b, job('etc', id=2), root)  # 방금 받은 그대로(안전) → 다시 덮어씀 + 백업
+    assert b.updates[-1][:2] == (2, 'done') and os.listdir(romio / 'DB' / ctl.ETC_BACKUP_DIR)
+
+    etc.write_bytes(b'my unsent input')  # 아직 안 올린 입력 → etc.db는 그대로, 받는 곳에
+    c._pc_work(b, job('etc', id=3), root)
+    assert b.updates[-1][:2] == (3, 'done') and '안 올린 입력' in b.updates[-1][2]
+    assert etc.read_bytes() == b'my unsent input'
+    assert os.path.isfile(os.path.join(root, 'ETC', '20261215_ETC', '20261215_ETC_병합본.db'))
+
+    c._pc_work(b, job('control', id=4, day='2026-12-16'), root)  # 가장 최근 → ROMIO\shape
+    assert b.updates[-1][:2] == (4, 'done') and os.listdir(romio / 'shape') == ['dig_20261216.shp']
+    c._pc_work(b, job('control', id=5, day='2026-12-15'), root)  # 옛날 것 → shape는 그대로, 받는 곳에
+    assert b.updates[-1][:2] == (5, 'done') and '가장 최근 통제정보만' in b.updates[-1][2]
+    assert os.listdir(romio / 'shape') == ['dig_20261216.shp']
+
+    c._pc_work(b, job('etc', str(env / '보고서'), id=6), root)  # 폴더를 정하면 그 폴더
+    assert b.updates[-1][2] == os.path.join(str(env / '보고서'), '20261215_ETC_병합본.db')
+    assert c.etc_busy is False and c.ci_busy is False
+
+
+def test_1216_server_error_reason_says_why(env, monkeypatch):
+    """12-16 SHP 1번 「받기 실패(BrokerError)」 — 원인을 몰랐다: 서버 답 종류·상태를 텔레그램 글에."""
+    b = B()
+
+    def broken(day):
+        raise ctl.BrokerError('server', 500)
+    b.shp_list = broken
+    c = _controller(env, monkeypatch, b)
+    c._pc_work(b, job('shp', id=9), str(env / 'dl'))
+    assert b.updates[-1][:2] == (9, 'failed') and '서버 server 500' in b.updates[-1][3]
 
 
 def test_1216_pc_jobs_switch_saved(tmp_path, monkeypatch):
