@@ -1,0 +1,66 @@
+name: 통제정보 받기
+
+# 34차 — SDI 굴착(통제구간) 통제정보를 OCI에서 받아 도시별 SHP zip으로 Drive 시스템/통제정보/{날짜}/ 에(docs/control-info.md).
+# 원본은 매일 05:00 리야드에 반출된다. 142차(사용자 「아침 6시에는 끝나야 돼」): 05:07·05:22·05:37·05:52 리야드 cron + 09:30 한 번 더.
+# GitHub 예약 실행은 정각 무렵에 몰려 늦게(실측 06:30 예약 → 07:25~07:42 시작) 시작하므로 정각을 피해 여러 번 건다. cron은 --if-not-done:
+# 오늘 반출된 원본으로 '완료'면 건너뜀(반출 전에 돌아 어제 원본으로 끝났으면 다음 cron이 다시). 관리자 [설정] [지금 받기] = repository_dispatch 'digging', 손으로 = workflow_dispatch(늘 돈다).
+# 입력값이 없다(날짜는 Python이 리야드 오늘로) — 이벤트 이름 말고는 이벤트 값(client_payload·inputs)을 어디에도 쓰지 않는다.
+# 12-16(사용자 「사용량 줄여야 돼」): OCI ref/digging/ 경로가 없어져 자동 실행이 하루 여러 번 실패만 했다(12월 134회) — 새 경로를 받을 때까지
+# 자동(GitHub schedule·Supabase pg_cron digging_cron)을 멈춘다. [설정] [지금 받기](digging)·손 실행은 그대로. 되살리기 = 아래 주석 두 줄을 되돌림.
+#   types: [digging, digging_cron]
+#   schedule: 05:07·05:22·05:37·05:52·09:30 리야드(cron '7 2 * * *' '22 2 * * *' '37 2 * * *' '52 2 * * *' '30 6 * * *')
+on:
+  repository_dispatch:
+    types: [digging]
+  workflow_dispatch:
+
+# 한 번에 하나만 — 같은 날을 두 실행이 동시에 쓰지 않게. 뒤 트리거는 취소하지 않고 줄 세운다.
+concurrency:
+  group: digging
+  cancel-in-progress: false
+
+# GITHUB_TOKEN은 checkout 말고 쓰는 데가 없다 — 읽기로 좁힌다.
+permissions:
+  contents: read
+
+jobs:
+  digging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -r requirements-digging.txt
+
+      # 비밀값은 환경 변수로만. PAR(OCI 링크)는 비밀값이 아니라 DB에서 읽고(서비스 키), ci/digging.py가 ::add-mask::로 로그에서 가린다.
+      - name: 통제정보 받기
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PYTHONUTF8: '1'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          if [ "$EVENT_NAME" = schedule ] || [ "$EVENT_ACTION" = digging_cron ]; then
+            python -m ci.digging --if-not-done
+          else
+            python -m ci.digging
+          fi
+
+      # 설치 실패·시간 초과·취소로 Python 밖에서 끝나도 화면이 '대기'·'받는 중'에 머물지 않게 — '실패'로(Python이 이미 적었으면 바뀌는 것 없음).
+      - name: 실패·취소 기록
+        if: failure() || cancelled()
+        env:
+          PYTHONUTF8: '1'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -m ci.digging --abort

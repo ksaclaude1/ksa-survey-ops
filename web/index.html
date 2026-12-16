@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="app-version" content="v171">
+<title>KSA 조사관리</title>
+<link rel="icon" type="image/png" href="img/logo.png">
+<!-- 15차(속도): 가변 폰트 + 글자 묶음 나눠 받기 — 굵기 4개 전체 파일(≈3 MB)을 받던 것을 화면에 쓰인 글자 묶음만 -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css"
+      integrity="sha384-uR1wgObmx89ZQ4VVXHdzjbDJZ1PvBK01K+E3GebmaBKdZ87qRJvBWPoPbzWeEd5T" crossorigin="anonymous">
+<link rel="stylesheet" href="css/app.css">
+<!-- 36차(속도): Leaflet CSS·JS(vendor/leaflet, 1.9.4)는 지도를 펼칠 때 map_leaflet.js loadLeaflet()이 넣는다(접힌 지도는 안 받는다).
+     41차(속도): 지도 모듈(ui/map.js와 그것만 쓰는 모듈)도 펼칠 때 main.js가 import()로 받는다 — 아래 목록에 없다. -->
+<script type="module" src="js/main.js"></script>
+<!-- 15차(속도): main.js가 부르는 모듈 전부를 처음부터 한꺼번에 받는다(import를 따라 여러 단계로 받던 것). 모듈을 더하거나 빼면
+     이 목록도 — js/startup.test.js가 main.js의 import와 같은지 본다. -->
+<link rel="modulepreload" href="js/api.js">
+<link rel="modulepreload" href="js/config.js">
+<link rel="modulepreload" href="js/session.js">
+<link rel="modulepreload" href="js/ui/header.js">
+<link rel="modulepreload" href="js/ui/notices.js">
+<link rel="modulepreload" href="js/version.js">
+<link rel="modulepreload" href="js/ui/dom.js">
+<link rel="modulepreload" href="js/ui/city_settings.js">
+<link rel="modulepreload" href="js/lib/format.js">
+<link rel="modulepreload" href="js/lib/attrlen.js">
+<link rel="modulepreload" href="js/ui/errors.js">
+<link rel="modulepreload" href="js/ui/linkcompact.js">
+<link rel="modulepreload" href="js/lib/ksl.js">
+<link rel="modulepreload" href="js/ui/dashboard.js">
+<link rel="modulepreload" href="js/ui/kpiring.js">
+<link rel="modulepreload" href="js/ui/dailychart.js">
+<link rel="modulepreload" href="js/lib/dailychart.js">
+<link rel="modulepreload" href="js/lib/reassign.js">
+<link rel="modulepreload" href="js/lib/days.js">
+<link rel="modulepreload" href="js/ui/installer.js">
+<link rel="modulepreload" href="js/lib/md5.js">
+<link rel="modulepreload" href="js/ui/savedir.js">
+<link rel="modulepreload" href="js/ui/city_import.js">
+<link rel="modulepreload" href="js/lib/shp.js">
+<link rel="modulepreload" href="js/lib/linkmatch.js">
+<link rel="modulepreload" href="js/lib/linkgroup.js">
+<link rel="modulepreload" href="js/lib/mainroad.js">
+<link rel="modulepreload" href="js/lib/importplan.js">
+<link rel="modulepreload" href="js/lib/alleyrecalc.js">
+<link rel="modulepreload" href="js/lib/ksatxt.js">
+<link rel="modulepreload" href="js/lib/links.js">
+<link rel="modulepreload" href="js/lib/chunk.js">
+<link rel="modulepreload" href="js/lib/txtfetch.js">
+<link rel="modulepreload" href="js/ui/admin.js">
+<link rel="modulepreload" href="js/lib/names.js">
+<link rel="modulepreload" href="js/ui/etc_import.js">
+<link rel="modulepreload" href="js/ui/drive_folders.js">
+<link rel="modulepreload" href="js/ui/api_settings.js">
+<link rel="modulepreload" href="js/ui/control_info.js">
+<link rel="modulepreload" href="js/ui/surveydb.js">
+<link rel="modulepreload" href="js/ui/download.js">
+<link rel="modulepreload" href="js/ui/upload_rename.js">
+<link rel="modulepreload" href="js/lib/surveydb.js">
+<link rel="modulepreload" href="js/lib/hash.js">
+<link rel="modulepreload" href="js/ui/sheet_import.js">
+<link rel="modulepreload" href="js/lib/csv.js">
+<link rel="modulepreload" href="js/lib/sheet.js">
+<link rel="modulepreload" href="js/ui/sheet_city.js">
+<link rel="modulepreload" href="js/ui/list.js">
+<link rel="modulepreload" href="js/ui/video.js">
+<link rel="modulepreload" href="js/lib/filter.js">
+<link rel="modulepreload" href="js/lib/txtfile.js">
+<link rel="modulepreload" href="js/lib/mapgeo.js">
+<link rel="modulepreload" href="js/ui/assign.js">
+<link rel="modulepreload" href="js/ui/boundary_edit.js">
+<link rel="modulepreload" href="js/lib/bidrule.js">
+<link rel="modulepreload" href="js/lib/holidays.js">
+<link rel="modulepreload" href="js/ui/holidays.js">
+<link rel="modulepreload" href="js/ui/failure_log.js">
+<link rel="modulepreload" href="js/lib/distribute.js">
+<link rel="modulepreload" href="js/lib/assignweeks.js">
+<link rel="modulepreload" href="js/lib/weeks.js">
+  <link rel="modulepreload" href="js/lib/mapstyle.js">
+<link rel="modulepreload" href="js/lib/cluster.js">
+<link rel="modulepreload" href="js/ui/plan.js">
+<link rel="modulepreload" href="js/lib/plan.js">
+<link rel="modulepreload" href="js/ui/overview.js">
+<link rel="modulepreload" href="js/lib/polystore.js">
+<link rel="modulepreload" href="js/lib/dash_etag.js">
+<link rel="modulepreload" href="js/lib/lastview.js">
+<link rel="modulepreload" href="js/lib/drawer.js">
+<link rel="modulepreload" href="js/ui/bulktxt.js">
+<link rel="modulepreload" href="js/lib/bulktxt.js">
+<link rel="modulepreload" href="js/lib/roles.js">
+<link rel="modulepreload" href="js/lib/zip.js">
+<link rel="modulepreload" href="js/lib/mainshp.js">
+<link rel="modulepreload" href="js/lib/shpwrite.js">
+<link rel="modulepreload" href="js/lib/mapdaily.js">
+</head>
+<body>
+<header id="app-header"></header>
+<div class="wrap">
+  <div id="load-banner" class="load-banner" hidden></div>
+  <main id="app"></main>
+</div>
+</body>
+</html>

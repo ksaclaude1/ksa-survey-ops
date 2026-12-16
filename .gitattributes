@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+web/js/lib/fixtures/** -text
+web/vendor/** -text
+tests/fixtures/b88_auto.txt -text

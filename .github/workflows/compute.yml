@@ -1,0 +1,137 @@
+name: 매일 계산
+
+# 세 가지 트리거: 서버가 보내는 repository_dispatch(제출 완료·늦은 업로드·관리자 버튼), 17:00 리야드 cron, 수동(workflow_dispatch).
+on:
+  repository_dispatch:
+    types: [compute]
+  schedule:
+    - cron: '0 14 * * *' # UTC 14:00 = 리야드(UTC+3) 17:00
+    # 98차: 계획 없음은 18:00까지 기다린다 — 17~18시에 늦게 올린 것이 그 사람들 때문에 자동 계산을 못 부르면 여기서 한 번 더
+    - cron: '5 15 * * *' # UTC 15:05 = 리야드 18:05
+  workflow_dispatch:
+    inputs:
+      day:
+        description: '계산할 날짜 (YYYY-MM-DD, 비우면 오늘 리야드)'
+        required: false
+      recompute_city:
+        description: '106차 전체 다시 계산할 도시 id (채우면 day 무시 — [시트 가져오기] 먼저! 계산 결과 백업·비우고 첫날~어제 하루씩, 날마다 기존 시트에 씀)'
+        required: false
+      recompute_from:
+        description: '전체 다시 계산 첫날 (YYYY-MM-DD, 비우면 Drive에서 그 도시 첫 날 자동)'
+        required: false
+
+# 한 번에 하나만 — 같은 날을 두 실행이 동시에 계산하지 않는다. 뒤에 들어온 트리거를 취소하지 않고 줄 서서 기다린다.
+concurrency:
+  group: compute
+  cancel-in-progress: false
+
+# GITHUB_TOKEN은 checkout 말고 쓰는 데가 없다 — 저장소 기본값(쓰기 포함일 수 있음)을 물려받지 않고 읽기로 좁힌다.
+permissions:
+  contents: read
+
+jobs:
+  compute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330 # 106차 전체 다시 계산(수십 일) — 보통 계산은 몇 분이라 상한만 늘림
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -r requirements-ci.txt
+
+      # KSA 도로망(_link.dat 등)은 도시 network_md5가 안 바뀌면 그대로 재사용 — ci/compute.py의 fetch_network가
+      # 캐시 안의 manifest.json을 Drive 파일 md5와 대조해 실제로 바뀐 것만 다시 받는다(이 cache는 그 폴더를 실행
+      # 사이에 들고 다니는 것일 뿐, 맞는지 확인은 항상 코드가 한다). days/·out/은 실행마다 코드가 지우고 다시 만드니
+      # 캐시 경로는 실제로 재사용되는 cache/ 서브폴더만(workdir/days, workdir/out은 캐시하지 않음 — 공간·대역 낭비).
+      # ponytail: 캐시 키에 도시별 network_md5를 직접 넣지 않고 restore-keys로 가장 최근 캐시를 그냥 복원한다(그 안의
+      # md5가 달라도 코드가 다시 받으니 틀린 결과로 이어지지 않음) — 업로드 뒤 바로 다른 도시가 쓰게 하려면 city md5를
+      # 모으는 단계를 추가.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/ksa/cache
+          key: ksa-net-${{ github.run_id }}
+          restore-keys: |
+            ksa-net-
+
+      # 보안: github.event.* 값을 run: 본문에 ${{ }}로 바로 넣지 않는다 — GitHub Actions 스크립트 인젝션(값에 "; 나
+      # 백틱이 있으면 셸이 그대로 실행)을 막으려고 env:로만 건넨 뒤 "$VAR"로 쓴다. 서버(upload-session/compute.ts)가
+      # day·reason·run_id 모양을 이미 검사해 보내지만, 이 워크플로 자체도 믿지 않고 한 번 더 검사한다(방어적 중복).
+      - name: 날짜·이유·run id 정하기
+        id: args
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          PAYLOAD_DAY: ${{ github.event.client_payload.day }}
+          PAYLOAD_REASON: ${{ github.event.client_payload.reason }}
+          PAYLOAD_RUN_ID: ${{ github.event.client_payload.run_id }}
+          INPUT_DAY: ${{ github.event.inputs.day }}
+        run: |
+          case "$EVENT_NAME" in
+            repository_dispatch)
+              day="$PAYLOAD_DAY"; reason="$PAYLOAD_REASON"; run_id="$PAYLOAD_RUN_ID"; if_not_done=false ;;
+            schedule)
+              # 18:05(98차)은 17:00에 이미 계산했어도 다시 — 그 사이 늦게 올린 것을 넣는다
+              day="$(TZ=Asia/Riyadh date +%F)"; reason=deadline; run_id=
+              if [ "$EVENT_SCHEDULE" = '5 15 * * *' ]; then if_not_done=false; else if_not_done=true; fi ;;
+            *)
+              day="${INPUT_DAY:-$(TZ=Asia/Riyadh date +%F)}"; reason=manual; run_id=; if_not_done=false ;;
+          esac
+          [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "잘못된 day: $day" >&2; exit 1; }
+          [[ "$reason" =~ ^(all_done|manual|late|late_manual|deadline)$ ]] || { echo "잘못된 reason: $reason" >&2; exit 1; }
+          [[ "$run_id" =~ ^[0-9]*$ ]] || { echo "잘못된 run_id: $run_id" >&2; exit 1; }
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "if_not_done=$if_not_done" >> "$GITHUB_OUTPUT"
+
+      - name: 전체 다시 계산 (106차, 수동만)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.recompute_city != ''
+        env:
+          IN_CITY: ${{ github.event.inputs.recompute_city }}
+          IN_FROM: ${{ github.event.inputs.recompute_from }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: |
+          [[ "$IN_CITY" =~ ^[0-9]+$ ]] || { echo "잘못된 recompute_city" >&2; exit 1; }
+          args=(--recompute-city "$IN_CITY")
+          if [ -n "$IN_FROM" ]; then
+            [[ "$IN_FROM" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "잘못된 recompute_from" >&2; exit 1; }
+            args+=(--recompute-from "$IN_FROM")
+          fi
+          python -m ci.compute "${args[@]}"
+
+      - name: 계산 실행
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.recompute_city != '') }}
+        timeout-minutes: 60 # 보통 계산은 예전 상한 그대로(작업 상한 330은 전체 다시 계산용)
+        env:
+          ARG_DAY: ${{ steps.args.outputs.day }}
+          ARG_REASON: ${{ steps.args.outputs.reason }}
+          ARG_RUN_ID: ${{ steps.args.outputs.run_id }}
+          ARG_IF_NOT_DONE: ${{ steps.args.outputs.if_not_done }}
+          # 서비스 키·토큰은 환경 변수로만 넘긴다 — ci/compute.py·ci/google.py·ci/supa.py가 로그·예외 메시지에
+          # 절대 값 자체를 넣지 않으므로 ::add-mask::는 필요 없다(러너 로그에도 안 나옴).
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+        run: |
+          [[ "$ARG_DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "잘못된 day" >&2; exit 1; }
+          [[ "$ARG_REASON" =~ ^(all_done|manual|late|late_manual|deadline)$ ]] || { echo "잘못된 reason" >&2; exit 1; }
+          [[ "$ARG_RUN_ID" =~ ^[0-9]*$ ]] || { echo "잘못된 run_id" >&2; exit 1; }
+          args=(--day "$ARG_DAY" --reason "$ARG_REASON" --replay-forward)
+          if [ -n "$ARG_RUN_ID" ]; then
+            args+=(--run-id "$ARG_RUN_ID")
+          fi
+          if [ "$ARG_IF_NOT_DONE" = "true" ]; then
+            args+=(--if-not-done)
+          fi
+          python -m ci.compute "${args[@]}"

@@ -1,0 +1,16 @@
+# SITE = <공인IP 점을 대시로>.sslip.io 같은 이름 — Caddy가 Let's Encrypt 인증서를 자동으로 받는다.
+{$SITE} {
+	encode gzip
+	request_body {
+		max_size 64MB
+	}
+	# 매일 계산(GitHub Actions)·관리 스크립트용: Supabase와 같은 /rest/v1/rpc/...
+	handle_path /rest/v1/* {
+		reverse_proxy rest:3000
+	}
+	# 홈페이지·업로더: Supabase와 같은 /functions/v1/upload-session(/api/v1/... 포함)
+	handle /functions/v1/upload-session* {
+		reverse_proxy fn:8000
+	}
+	respond 404
+}

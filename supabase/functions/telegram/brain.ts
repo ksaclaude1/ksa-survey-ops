@@ -1,0 +1,134 @@
+// 12-16 텔레그램 비서 두뇌(사용자 「opus가 지시하고 작업은 sonnet이 하게」): 실행 모델 Sonnet 5.5 + advisor 도구 Opus 5.5(계획·판단 —
+// 조언은 암호화돼 와서 Sonnet만 읽는다, 강제 호출이 안 돼 프롬프트로 부탁) + 코드 실행(집계·엑셀). 도구 루프 최대 8번.
+// 명령 도구를 부르면 실행하지 않고 pending으로 끝낸다(사람 "예" 뒤 runCommand). 키·토큰은 로그에 남기지 않는다.
+import Anthropic from '@anthropic-ai/sdk';
+import { riyadhToday } from '../upload-session/validate.ts';
+import type { FetchFn, Logger } from '../upload-session/google_token.ts';
+import type { Brain, BrainOut, Turn, BotUser } from './handler.ts';
+import { COMMAND_TOOLS, PC_GET_TOOL, PC_UPLOAD_TOOL, READ_TOOLS, WEEKLY_TOOL, errText, isCommand, pendingFor } from './tools.ts';
+
+export const EXECUTOR = 'claude-sonnet-5-5';
+export const ADVISOR = 'claude-opus-5-5';
+const MAX_LOOPS = 8;
+// 리뷰: 뒤 작업(waitUntil)은 벽시계 상한이 있다(Free 약 150초·유료 약 400초) — 넘으면 답 없이 죽는다. 전체를 이 안에서 끝낸다.
+// ponytail: 고정값 — 유료로 올리면 300초까지 늘려도 된다.
+const DEADLINE_MS = 120_000;
+const MAX_RESULT = 30_000; // 도구 결과 글 상한(토큰 아끼기)
+
+type Block = { type: string; [k: string]: unknown };
+type Msg = { role: 'user' | 'assistant'; content: string | Block[] };
+type Resp = { content: Block[]; stop_reason: string | null; container?: { id: string } | null };
+export type ReadTool = (user: BotUser, name: string, input: Record<string, unknown>) => Promise<unknown>;
+
+function system(user: BotUser, today: string): string {
+  return [
+    `너는 KSA 조사관리(사우디 도로 조사) 운영 비서다. 텔레그램으로 ${user.name}${user.is_admin ? '(관리자)' : ''}와 이야기한다. 오늘(리야드) ${today}.`,
+    '한국어로 짧게 답한다. 글은 서식 없이 그대로 보인다 — 줄바꿈과 - 목록만 쓰고 *·#·마크다운 표는 쓰지 않는다. 단톡방이면 여러 사람이 함께 본다.',
+    '여러 단계가 필요한 질문, 데이터 분석, 명령을 부르기 전에는 먼저 advisor 도구에 계획을 물어본다.',
+    '사실은 도구로 확인한 것만 말한다. 모르면 모른다고 한다. 자유 조회(query) 전에는 db_schema로 표·칸을 먼저 본다.',
+    '표·엑셀이 필요하면 code_execution으로 파일(xlsx·csv)을 만들어 /tmp/outputs 아래 저장한다 — 그 파일이 텔레그램으로 간다.',
+    user.can_command
+      ? '명령 도구 계산 다시는 부르면 사람에게 "실행할까요?"를 묻는다 — 날짜가 분명할 때만 부른다. iWizard·ETC 병합·N1은 부르면 사람이 버튼으로 날짜·조사자를 고르니 날짜가 불분명해도 오늘로 바로 부르고, 답은 짧게(버튼이 따로 뜬다).'
+      : '이 사람은 명령 권한이 없다. 계산·병합·업로드 요청을 원하면 관리자에게 부탁하라고 안내한다.',
+    '대시보드 위클리(주간 보고 지도) 캡처·사진을 원하면 weekly_shot을 바로 부른다(버튼이 뜨고 1~2분 뒤 사진이 온다).',
+    'ETC 병합본·통제정보·iWizard SHP·위클리 이미지를 PC(업로더 받는 곳이나 말한 폴더)에 저장해 달라면 pc_get을 바로 부른다 — 기본은 그 사람 PC, 다른 사람 PC는 관리자만.',
+    '조사DB를 올려 달라면 pc_upload를 바로 부른다 — 그 사람 본인 PC 업로더가 올린다(다른 사람 PC로는 안 된다고 안내).',
+    // 12-16 사용자 「위클리 캡쳐해서 보내달라니까 이해를 못하네」: 못 하는 일은 돌려 말하지 말고 분명히
+    '너는 데이터베이스(읽기)와 위 도구만 쓸 수 있다. 대시보드의 다른 화면 캡처, 구글 드라이브 파일 찾기·보내기, 사진·음성·파일 읽기, 데이터 고치기(바운더리 완료·배정·사용자 관리)는 못 한다 — 그런 요청이면 "지금은 못 합니다"라고 한 줄로 분명히 말하고 웹이나 업로더에서 하라고 안내한다.',
+    '토큰·PIN·PAR 주소·키 같은 비밀값은 절대 말하지 않는다.',
+  ].join('\n');
+}
+
+/** 저장된 대화(24시간·20개)를 API 모양으로 — 같은 역할이 이어지면 합치고, 첫 글은 user로 시작. */
+export function toMessages(history: Turn[], text: string): Msg[] {
+  const out: Msg[] = [];
+  for (const t of [...history, { role: 'user' as const, text }]) {
+    const last = out.at(-1);
+    if (last && last.role === t.role) last.content = `${last.content}\n${t.text}`;
+    else if (out.length || t.role === 'user') out.push({ role: t.role, content: t.text });
+  }
+  return out;
+}
+
+function fileIds(content: Block[]): string[] {
+  const ids: string[] = [];
+  for (const b of content) {
+    const r = b.content as Block | undefined;
+    if (b.type === 'bash_code_execution_tool_result' && r?.type === 'bash_code_execution_result') {
+      for (const f of (r.content as Block[] | undefined) ?? []) if (f.type === 'bash_code_execution_output' && typeof f.file_id === 'string') ids.push(f.file_id);
+    }
+  }
+  return ids;
+}
+
+const textOf = (content: Block[]) => content.filter((b) => b.type === 'text').map((b) => String(b.text)).join('\n').trim();
+
+export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, log: Logger, now: () => Date = () => new Date()): Brain {
+  const client = new Anthropic({ apiKey, fetch: fetchFn as never, maxRetries: 1 });
+
+  async function files(ids: string[]): Promise<NonNullable<BrainOut['files']>> {
+    const out: NonNullable<BrainOut['files']> = [];
+    for (const id of ids.slice(0, 5)) {
+      try {
+        const meta = await client.files.retrieveMetadata(id);
+        const res = await client.files.download(id);
+        const name = (meta.filename ?? 'file').split(/[\\/]/).pop() || 'file';
+        out.push({ name, bytes: new Uint8Array(await res.arrayBuffer()), type: meta.mime_type || 'application/octet-stream' });
+      } catch {
+        log('bot_file', 'download_failed');
+      }
+    }
+    return out;
+  }
+
+  return async ({ user, history, text }) => {
+    const tools = [
+      { type: 'advisor_20260301', name: 'advisor', model: ADVISOR, max_uses: 3 },
+      { type: 'code_execution_20260120', name: 'code_execution' },
+      ...READ_TOOLS,
+      WEEKLY_TOOL, PC_GET_TOOL, PC_UPLOAD_TOOL, // 12-16 등록된 사람 누구나
+      ...(user.can_command ? COMMAND_TOOLS : []),
+    ];
+    const messages: Msg[] = toMessages(history, text);
+    const made: string[] = [];
+    let container: string | undefined;
+    const until = Date.now() + DEADLINE_MS;
+    const tooLong = async () => ({ text: '생각이 너무 길어졌습니다. 질문을 나눠서 다시 보내 주세요.', files: await files(made) });
+    for (let loop = 0; loop < MAX_LOOPS; loop++) {
+      const left = until - Date.now();
+      if (left < 10_000) return tooLong();
+      let res: Resp;
+      try {
+        res = await client.beta.messages.create({
+          model: EXECUTOR, max_tokens: 8000, thinking: { type: 'adaptive' }, betas: ['advisor-tool-2026-03-01'],
+          system: system(user, riyadhToday(now())), tools, messages, ...(container ? { container } : {}),
+        } as never, { timeout: left, signal: AbortSignal.timeout(left) }) as unknown as Resp;
+      } catch (e) {
+        if (Date.now() >= until - 1000) return tooLong(); // 시간 다 씀 — 조용히 죽지 않고 답한다
+        throw e;
+      }
+      container = res.container?.id ?? container;
+      made.push(...fileIds(res.content));
+      messages.push({ role: 'assistant', content: res.content });
+      if (res.stop_reason === 'pause_turn') continue; // 서버 도구(advisor·코드 실행)가 길어 잠깐 멈춤 — 그대로 다시
+      if (res.stop_reason !== 'tool_use') {
+        const answer = textOf(res.content) || (res.stop_reason === 'refusal' ? '그 요청에는 답할 수 없습니다.' : '(답이 비었습니다)');
+        return { text: answer, files: await files(made) };
+      }
+      const uses = res.content.filter((b) => b.type === 'tool_use');
+      const cmd = uses.find((u) => isCommand(String(u.name)));
+      if (cmd) return { text: textOf(res.content), pending: pendingFor(String(cmd.name), (cmd.input ?? {}) as Record<string, unknown>), files: await files(made) };
+      const results: Block[] = [];
+      for (const u of uses) {
+        try {
+          const out = JSON.stringify(await readTool(user, String(u.name), (u.input ?? {}) as Record<string, unknown>));
+          results.push({ type: 'tool_result', tool_use_id: u.id, content: out.length > MAX_RESULT ? `${out.slice(0, MAX_RESULT)}…(잘림)` : out });
+        } catch (e) {
+          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: errText(e) });
+        }
+      }
+      messages.push({ role: 'user', content: results });
+    }
+    return tooLong();
+  };
+}

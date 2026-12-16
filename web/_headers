@@ -1,0 +1,9 @@
+# 21차: Cloudflare Pages — 화면 파일은 매번 다시 확인(no-cache: ETag가 같으면 304라 싸다). 새 배포가 바로 보이게.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/js/*
+  Cache-Control: no-cache
+/css/*
+  Cache-Control: no-cache

@@ -1,0 +1,51 @@
+name: 위클리 캡처
+
+# 12-16(사용자 「위클리 캡쳐해서 보내」 · 「클라우드에는 저장하지 말고 텔레그램으로만」): 텔레그램 비서 /weekly → 서버가 repository_dispatch
+# (weekly_shot) → 여기서 크롬(화면 없음)으로 대시보드 위클리를 찍어 그 텔레그램 방으로 보낸다(scripts/weekly_shot.mjs). 저장·업로드 없음.
+# 비밀값: WEEKLY_SHOT_NAME·WEEKLY_SHOT_PIN(캡처 전용 열람자 계정), TG_TOKEN(봇 토큰). 변수 SITE_URL(없으면 ksa-survey.pages.dev).
+on:
+  repository_dispatch:
+    types: [weekly_shot]
+
+concurrency:
+  group: weekly-shot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  shot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 우분투 러너엔 한글 글꼴이 없어 제목·범례가 네모로 나온다
+      - name: 한글 글꼴
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: playwright-core(브라우저는 러너의 크롬)
+        run: npm i --no-save --no-package-lock playwright-core@1.64.1
+
+      # 보안: github.event.* 값은 env로만(run 본문에 ${{ }}로 넣지 않는다) — 스크립트가 모양을 다시 검사한다.
+      - name: 위클리 찍어 텔레그램으로
+        env:
+          CHAT: ${{ github.event.client_payload.chat }}
+          CITY_ID: ${{ github.event.client_payload.city_id }}
+          DAY: ${{ github.event.client_payload.day }}
+          TABS: ${{ github.event.client_payload.tabs }}
+          PC_JOB: ${{ github.event.client_payload.pc_job }} # 12-16 PC로 받기 — 있으면 채팅 대신 DB에 잠깐(업로더가 가져감)
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          SHOT_NAME: ${{ secrets.WEEKLY_SHOT_NAME }}
+          SHOT_PIN: ${{ secrets.WEEKLY_SHOT_PIN }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+        run: node scripts/weekly_shot.mjs

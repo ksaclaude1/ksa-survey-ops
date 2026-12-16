@@ -1,0 +1,19 @@
+// 타입체크 명령 두 개(머신별 플래그 없이, 저장소 루트에서 한 줄씩 재현 가능):
+//   소스:   npx --yes -p typescript@5.9.3 tsc -p supabase/functions/tsconfig.json
+//   테스트: npx --yes -p typescript@5.9.3 tsc -p supabase/functions/tsconfig.test.json
+// 테스트의 node-shims.d.ts는 전역 선언(ambient module)이라 소스 검사에 섞이지 않게 테스트 설정에만 넣는다.
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "types": []
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["upload-session/index.ts", "upload-session/test/**", "telegram/index.ts", "telegram/test/**"]
+}

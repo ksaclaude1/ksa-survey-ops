@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  // pglite의 .d.ts는 @types/node·emscripten 타입을 가정한다 — 설치하지 않으므로 라이브러리 선언 검사만 건너뛴다.
+  "compilerOptions": { "skipLibCheck": true },
+  "include": ["upload-session/test/**/*.ts", "telegram/test/**/*.ts"],
+  "exclude": []
+}

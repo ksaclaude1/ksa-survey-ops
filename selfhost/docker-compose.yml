@@ -1,0 +1,64 @@
+# 105차: Supabase 무료 전송량 초과(402 exceed_egress_quota) → 오라클 무료 ARM 서버에 직접 올림.
+# 앱이 쓰는 건 Postgres + REST RPC + 서버 함수(Deno) 하나뿐이라 Supabase 전체 대신 이 넷만 띄운다.
+# 주소 모양은 Supabase와 같게 둔다: /rest/v1/* → PostgREST, /functions/v1/upload-session → Deno.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+    volumes:
+      - ./data/pg:/var/lib/postgresql/data
+      - ./roles.sql:/docker-entrypoint-initdb.d/00_roles.sql:ro
+    command: ["postgres", "-c", "timezone=UTC"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 20
+
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${AUTHENTICATOR_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+
+  fn:
+    image: denoland/deno:2.1.4
+    restart: unless-stopped
+    depends_on: [rest]
+    working_dir: /app/upload-session
+    volumes:
+      - ../supabase/functions:/app:ro
+    environment:
+      SUPABASE_URL: http://rest-proxy
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      GOOGLE_REFRESH_TOKEN: ${GOOGLE_REFRESH_TOKEN}
+      TOKEN_SECRET: ${TOKEN_SECRET}
+      APP_ORIGINS: ${APP_ORIGINS}
+      GITHUB_REPO: ${GITHUB_REPO}
+      GITHUB_TOKEN: ${GITHUB_TOKEN}
+    command: ["deno", "run", "--allow-net", "--allow-env", "index.ts"]
+
+  # 함수가 부르는 ${SUPABASE_URL}/rest/v1/rpc/... 를 안쪽에서 PostgREST로 넘기는 프록시(밖으로는 안 열림).
+  rest-proxy:
+    image: caddy:2
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile.internal:/etc/caddy/Caddyfile:ro
+
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE: ${SITE}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data

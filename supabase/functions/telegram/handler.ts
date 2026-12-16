@@ -1,0 +1,253 @@
+// 12-16 텔레그램 웹훅(verify_jwt 끔 — 이 파일이 유일한 문; 사용자 「텔레그램으로 하자」 — 단톡방에서 @나 /로 부르면 답).
+// setWebhook secret_token이 맞아야 받고, 바로 200을 돌려준 뒤 처리는 뒤에서(defer).
+//  - 1:1은 모든 글, 단톡방은 /로 시작·@봇 부름·봇 글에 답장만(봇 개인정보 모드는 꺼 둔다 — 한글 /명령도 받게). 안 부른 글은 기록도 안 한다.
+//    예외: 그 사람에게 확인 기다리는 명령이 있으면 부르지 않은 "예/아니오"도 받는다(없으면 조용히 넘어감).
+//  - /start·/id = 내 텔레그램 ID 알려 주기(등록 전에도 — 관리자가 웹 [설정] 「텔레그램 비서」에 넣는다).
+//  - 목록(bot_users)에 없거나 꺼진 사람은 "등록 안 됨"만. 같은 메시지는 한 번만. 대화 기억·확인은 방·사람마다(chat = '{방}:{사람}').
+//  - 명령은 brain이 pending으로 돌려주면 "실행할까요? (예/아니오)"를 묻고, 그 사람의 다음 글이 "예"(코드가 판정)면 실행(10분 안).
+import { makeDb, type Db } from '../upload-session/db.ts';
+import type { Env } from '../upload-session/auth.ts';
+import type { FetchFn, Logger } from '../upload-session/google_token.ts';
+import type { Defer } from '../upload-session/webhook.ts';
+import { riyadhToday } from '../upload-session/validate.ts';
+import { answerButton, editButtons, sendButtons, sendDocument, sendText, type BotEnv } from './tg.ts';
+import { apply, load, loadPc, loadWeekly, PICK_TOOLS, view, type Cand, type PickArgs } from './picker.ts';
+
+export type BotUser = { name: string; is_admin: boolean; can_command: boolean };
+export type Turn = { role: 'user' | 'assistant'; text: string };
+export type Pending = { tool: string; args: Record<string, unknown>; summary: string };
+export type BrainOut = { text: string; files?: { name: string; bytes: Uint8Array; type: string }[]; pending?: Pending };
+export type Brain = (ctx: { user: BotUser; history: Turn[]; text: string }) => Promise<BrainOut>;
+/** chat = 요청한 방(진행·완료 알림을 그 방으로) */
+export type RunCommand = (user: BotUser, tool: string, args: Record<string, unknown>, chat?: number) => Promise<string>;
+const PICK_CMD: Record<string, string> = { iwizard: 'iwizard_request', merge: 'etc_merge_request', '병합': 'etc_merge_request', n1: 'n1_request', weekly: 'weekly_shot', '위클리': 'weekly_shot',
+  '받기': 'pc_get', get: 'pc_get', pc: 'pc_get', '올리기': 'pc_upload', upload: 'pc_upload' };
+// 위클리 캡처는 등록된 사람 누구나(읽기만 — 데이터를 안 바꾼다), 나머지는 [명령 가능]만
+const allowed = (user: BotUser, tool: string) => ['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) || user.can_command;
+// 버튼 글을 그리는 데 필요한 것: 위클리·PC로 받기 = 도시 목록, 나머지 = 그날 iWizard 후보
+const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) ? 'cities' : 'cands');
+
+const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', 'status', '현황', ...Object.keys(PICK_CMD)]);
+/** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
+export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
+  cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date };
+type Callback = { id: string; from: TgUser; data?: string; message?: { message_id: number; chat: { id: number; type: string } } };
+
+const YES = new Set(['예', '네', '응', 'ㅇㅇ', 'ㅇ', 'yes', 'y', 'ok', '확인', '실행', '좋아']);
+const NO = new Set(['아니오', '아니요', '아니', '노', 'no', 'n', '취소', 'ㄴㄴ']);
+const norm = (t: string) => t.toLowerCase().replace(/[\s.!?,~'"]+/g, '');
+export const isYes = (t: string) => YES.has(norm(t));
+export const isNo = (t: string) => NO.has(norm(t));
+
+type TgUser = { id: number; is_bot?: boolean; username?: string };
+type TgMsg = {
+  message_id: number; from?: TgUser; chat: { id: number; type: string }; text?: string; caption?: string;
+  reply_to_message?: { from?: TgUser };
+};
+
+function sameSecret(a: string, b: string | null): boolean {
+  if (!a || b === null || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (req: Request) => Promise<Response> {
+  const log = deps.log ?? console.error;
+  const db: Db = makeDb(env as unknown as Env, fetchFn, log);
+  const bot = (env.TG_BOT_USERNAME ?? '').replace(/^@/, '').toLowerCase();
+  const mention = bot ? new RegExp(`@${bot.replace(/[^a-z0-9_]/g, '')}\\b`, 'gi') : null;
+  const today = () => riyadhToday(deps.now?.() ?? new Date());
+
+  async function handle(m: TgMsg): Promise<void> {
+    const from = m.from;
+    if (!from || from.is_bot) return;
+    const chatId = m.chat.id;
+    const group = m.chat.type !== 'private';
+    const raw = (m.text ?? '').trim();
+    const called = !group || raw.startsWith('/') || (!!mention && (mention.lastIndex = 0, mention.test(raw))) ||
+      (!!bot && m.reply_to_message?.from?.username?.toLowerCase() === bot);
+    const text = (mention ? raw.replace(mention, '') : raw).replace(/^\/+/, '').trim();
+    const key = `${chatId}:${from.id}`;
+    const reply = (t: string) => sendText(env, fetchFn, log, chatId, t, group ? m.message_id : undefined);
+    const save = async (t: string) => {
+      if (await reply(t)) await db.rpc('bot_save', { p_chat: key, p_text: t }); // 못 보낸 답은 기억에 안 남긴다
+    };
+
+    if (called && /^(start|id)(@\S+)?$/i.test(text.split(/\s+/)[0] ?? '') && raw.startsWith('/')) {
+      await reply(`텔레그램 ID: ${from.id}\n관리자가 웹 [설정] 「텔레그램 비서」에 이 번호를 넣으면 쓸 수 있습니다.`);
+      return;
+    }
+    const answerOnly = !called && (isYes(raw) || isNo(raw)); // 부르지 않은 "예/아니오" — 기다리는 명령이 있을 때만
+    if (!called && !answerOnly) return;
+    const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
+    if (!user) {
+      if (called) await reply(`등록되지 않은 사용자입니다. 관리자에게 텔레그램 ID ${from.id}를 알려 주세요.`);
+      return;
+    }
+    const id = await db.rpc<number | null>('bot_seen', { p_msg_id: `${chatId}:${m.message_id}`, p_chat: key, p_text: raw || (m.caption ? `[파일] ${m.caption}` : '[파일]') });
+    if (id === null) return; // 재전송
+    if (!raw) return void (await save('글로 보내 주세요(사진·음성·파일은 아직 못 읽습니다).'));
+
+    // 버튼 글 열기(iWizard·ETC 병합·N1) — want = 모델이 정한 날짜·이름(있으면 미리 체크)
+    async function openPicker(tool: string, want: { day?: unknown; names?: unknown; videos?: unknown; city_id?: unknown; kind?: unknown; target?: unknown; folder?: unknown }): Promise<void> {
+      const t = today();
+      const day = typeof want.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(want.day) && want.day <= t ? want.day : t;
+      const a = tool === 'weekly_shot' ? loadWeekly(await deps.cities!(), day, want.city_id)
+        : tool === 'pc_upload' ? { ...loadWeekly([], day), target: user!.name } // 본인 PC만
+        : tool === 'pc_get' ? loadPc(await deps.cities!(), user!.name, user!.is_admin && deps.pcPeople ? await deps.pcPeople() : [], day, want)
+        : await load((d) => deps.cands!(user!, d), day);
+      if (Array.isArray(want.names)) a.names = a.all_names.filter((n) => (want.names as unknown[]).includes(n));
+      if (Array.isArray(want.videos)) a.videos = a.all_videos.filter((n) => (want.videos as unknown[]).includes(n));
+      const v = view(tool, a, t);
+      const msg = await sendButtons(env, fetchFn, log, chatId, v.text, v.keyboard, group ? m.message_id : undefined);
+      if (msg !== null) await db.rpc('bot_pending_set', { p_chat: key, p_tool: tool, p_args: { ...a, msg }, p_summary: v.text.split('\n')[0] });
+    }
+
+    // 12-16(사용자 「자주 쓰는 명령어는 저장 해놓을 수 없어?」): /명령 — 기본(AI 없이 바로) + 사람마다 저장한 것
+    let ask = text;
+    let cmd = raw.startsWith('/') ? (text.split(/\s+/)[0] ?? '').toLowerCase() : '';
+    let rest = text.slice(text.split(/\s+/)[0]?.length ?? 0).trim();
+    if (cmd && !BUILTIN.has(cmd)) {
+      const body = await db.rpc<string | null>('bot_shortcut_get', { p_owner: user.name, p_name: cmd });
+      if (body) {
+        ask = `${body.replace(/^\/+/, '')} ${rest}`.trim();
+        cmd = body.trim().startsWith('/') ? (ask.split(/\s+/)[0] ?? '').toLowerCase() : '';
+        rest = cmd ? ask.slice(cmd.length).trim() : rest;
+      } // 없으면 그냥 질문(단톡방 "/어제 계산 됐어?")
+    }
+    if (PICK_CMD[cmd]) {
+      if (!allowed(user, PICK_CMD[cmd]) || !deps[needs(PICK_CMD[cmd])]) return void (await reply('명령 권한이 없습니다(웹 [설정] 「텔레그램 비서」에서 [명령 가능]).'));
+      return void (await openPicker(PICK_CMD[cmd], PICK_CMD[cmd] === 'pc_get' && /^[A-Za-z]:\\/.test(rest) ? { folder: rest } : {})); // /받기 D:\보고서
+    }
+    if (cmd === 'help' || cmd === '도움말' || cmd === '목록') {
+      const mine = await db.rpc<{ name: string; body: string }[]>('bot_shortcut_list', { p_owner: user.name });
+      return void (await reply([
+        '기본 명령(AI 없이 바로):', '/iwizard — iWizard 업로드 요청(날짜·조사자 고르기)', '/merge — ETC 병합 요청', '/n1 — N1 업로드 요청',
+        '/weekly — 위클리 지도 캡처(사진으로)', '/받기 — ETC 병합본·통제정보·SHP·위클리를 내 PC 업로더 받는 곳에(/받기 D:\보고서 = 그 폴더)', '/올리기 — 내 PC 업로더가 그날 조사DB 올리기', '/status — 오늘 현황', '', '저장: /저장 이름 내용   (예: /저장 어제 어제 계산 결과랑 실패 있는지 알려줘)', '지우기: /삭제 이름', '',
+        mine.length ? '내가 저장한 명령:' : '저장한 명령 없음', ...mine.map((s) => `/${s.name} — ${s.body}`),
+      ].join('\n')));
+    }
+    if (cmd === '저장') {
+      const name = (rest.split(/\s+/)[0] ?? '').replace(/^\/+/, '').toLowerCase();
+      const body = rest.slice(rest.split(/\s+/)[0]?.length ?? 0).trim();
+      if (!/^[^\s/@]{1,20}$/.test(name) || BUILTIN.has(name) || !body || body.length > 500) {
+        return void (await reply('형식: /저장 이름 내용 (이름은 띄어쓰기 없이 20자 안, 기본 명령 이름은 못 씀, 내용 500자 안)'));
+      }
+      const ok = await db.rpc<string | null>('bot_shortcut_save', { p_owner: user.name, p_name: name, p_body: body });
+      return void (await reply(ok ? `저장했습니다: /${ok} → ${body}` : '저장한 명령이 30개라 더 못 넣습니다. /삭제 이름 으로 지운 뒤 넣어 주세요.'));
+    }
+    if (cmd === '삭제') {
+      const name = (rest.split(/\s+/)[0] ?? '').replace(/^\/+/, '');
+      const ok = name && await db.rpc<boolean>('bot_shortcut_delete', { p_owner: user.name, p_name: name });
+      return void (await reply(ok ? `지웠습니다: /${name.toLowerCase()}` : `/${name} 은(는) 저장된 명령이 아닙니다.`));
+    }
+    if (cmd === 'status' || cmd === '현황') ask = `오늘 현황 정리해줘 ${rest}`.trim();
+
+    const pending = await db.rpc<Pending | null>('bot_pending_take', { p_chat: key });
+    const close = (t: string) => typeof pending?.args.msg === 'number' && editButtons(env, fetchFn, log, chatId, pending.args.msg, t, null); // 버튼 글도 닫는다
+    if (pending && isYes(ask)) {
+      const done = await deps.runCommand(user, pending.tool, pending.args, chatId);
+      await close(done);
+      return void (await save(done));
+    }
+    if (pending && isNo(ask)) {
+      await close('취소했습니다.');
+      return void (await save('취소했습니다.'));
+    }
+    if (!pending && (isYes(ask) || isNo(ask))) {
+      // 확인할 명령이 없는데 "예" — 10분 지났거나 이미 처리됨. 모델에 넘기지 않는다(예전 명령을 다시 하지 않게). 안 부른 글이면 조용히.
+      if (called) await save('확인할 명령이 없습니다(10분이 지났으면 다시 말씀해 주세요).');
+      return;
+    }
+
+    const history = await db.rpc<Turn[]>('bot_history', { p_chat: key, p_before: id });
+    const out = await deps.brain({ user, history, text: ask });
+    let answer = out.text;
+    if (out.pending && PICK_TOOLS.has(out.pending.tool) && deps[needs(out.pending.tool)]) {
+      // 12-16: iWizard·ETC 병합·N1 = 버튼으로 날짜·조사자 고르기. 모델이 이름을 말했으면 그 사람들만 체크해 둔다.
+      if (answer.trim()) await save(answer);
+      return void (await openPicker(out.pending.tool, out.pending.args));
+    }
+    if (out.pending) {
+      await db.rpc('bot_pending_set', { p_chat: key, p_tool: out.pending.tool, p_args: out.pending.args, p_summary: out.pending.summary });
+      answer = `${answer ? `${answer}\n\n` : ''}▶ ${out.pending.summary}\n실행할까요? (예/아니오, 10분 안에)`;
+    }
+    await save(answer);
+    for (const f of out.files ?? []) await sendDocument(env, fetchFn, log, chatId, f.name, f.bytes);
+  }
+
+  // 12-16 버튼 누름: 그 버튼 글을 연 사람(같은 방·같은 사람의 기다리는 명령, 글 번호 일치)만. [요청]은 take로 한 번만 실행.
+  async function button(cq: Callback): Promise<void> {
+    const ans = (t?: string) => answerButton(env, fetchFn, log, cq.id, t);
+    const chatId = cq.message!.chat.id, msg = cq.message!.message_id, key = `${chatId}:${cq.from.id}`;
+    const p = await db.rpc<Pending | null>('bot_pending_peek', { p_chat: key });
+    if (!p || p.args.msg !== msg || !PICK_TOOLS.has(p.tool)) return void (await ans('끝난 요청이거나, 요청한 사람만 고를 수 있습니다'));
+    const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(cq.from.id) });
+    if (!user || !allowed(user, p.tool)) return void (await ans('명령 권한이 없습니다'));
+    const a = p.args as unknown as PickArgs;
+    const t = today();
+    if (cq.data === 'k:no') {
+      if (await db.rpc('bot_pending_take', { p_chat: key })) await editButtons(env, fetchFn, log, chatId, msg, '취소했습니다.', null);
+      return void (await ans());
+    }
+    if (cq.data === 'k:go') {
+      if (p.tool === 'iwizard_request' && !a.names.length && !a.videos.length) return void (await ans('한 명 이상 고르세요'));
+      if ((p.tool === 'weekly_shot' || (p.tool === 'pc_get' && a.kind === 'weekly')) && (!a.tabs?.length || a.city == null)) return void (await ans('도시와 메인도로·골목길을 고르세요'));
+      if (!(await db.rpc('bot_pending_take', { p_chat: key }))) return void (await ans('이미 처리했습니다'));
+      await ans('요청하는 중…');
+      const done = await deps.runCommand(user, p.tool, a as unknown as Record<string, unknown>, chatId);
+      await editButtons(env, fetchFn, log, chatId, msg, done, null);
+      await db.rpc('bot_save', { p_chat: key, p_text: done });
+      return;
+    }
+    // ponytail: 아주 빨리 두 번 누르면 나중 것만 남을 수 있다(읽고-고쳐 쓰기) — 화면이 지금 상태를 보여 주니 다시 누르면 된다
+    const next = await apply((d) => deps.cands!(user, d), a, cq.data ?? '', t);
+    if (next !== a) {
+      const v = view(p.tool, next, t);
+      await db.rpc('bot_pending_set', { p_chat: key, p_tool: p.tool, p_args: next, p_summary: v.text.split('\n')[0] });
+      await editButtons(env, fetchFn, log, chatId, msg, v.text, v.keyboard);
+    }
+    await ans();
+  }
+
+  async function runButton(cq: Callback): Promise<void> {
+    try {
+      await button(cq);
+    } catch (e) {
+      log('bot', 'button_failed', e instanceof Error ? e.name : 'unknown');
+      try {
+        await answerButton(env, fetchFn, log, cq.id, '처리하다 오류가 났습니다');
+      } catch { /* 로그만 */ }
+    }
+  }
+
+  async function run(m: TgMsg): Promise<void> {
+    try {
+      await handle(m);
+    } catch (e) {
+      log('bot', 'failed', e instanceof Error ? e.name : 'unknown');
+      try {
+        await sendText(env, fetchFn, log, m.chat.id, '처리하다 오류가 났습니다. 잠시 뒤 다시 보내 주세요.', m.chat.type !== 'private' ? m.message_id : undefined);
+      } catch { /* 보내기도 실패 — 로그만 */ }
+    }
+  }
+
+  return async (req: Request): Promise<Response> => {
+    if (req.method !== 'POST') return new Response('method', { status: 405 });
+    if (!sameSecret(env.TG_SECRET ?? '', req.headers.get('X-Telegram-Bot-Api-Secret-Token'))) return new Response('secret', { status: 401 });
+    const raw = await req.text();
+    if (raw.length > 1_000_000) return new Response('too large', { status: 413 });
+    let update: { message?: TgMsg; callback_query?: Callback };
+    try {
+      update = JSON.parse(raw);
+    } catch {
+      return new Response('ok', { status: 200 }); // 텔레그램이 다시 보내지 않게
+    }
+    const m = update?.message; // 수정·채널 등 다른 업데이트는 무시
+    if (m?.chat && typeof m.message_id === 'number') deps.defer(run(m));
+    const cq = update?.callback_query;
+    if (cq?.id && cq.from && cq.message?.chat && !cq.from.is_bot) deps.defer(runButton(cq));
+    return new Response('ok', { status: 200 });
+  };
+}

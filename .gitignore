@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+out/
+.superpowers/
+.pytest_cache/
+.env*
+supabase/.temp/
+build/
+dist/
+*.spec
+uploader/_build_const.py
+node_modules/
+.cache/
+.wrangler/
+._*
+
+# 12-16 공개 전환: 내부 문서·계획 메모는 이 PC와 비공개 보관 저장소(ksa-survey-ops-archive)에만
+docs/
+.superpowers/

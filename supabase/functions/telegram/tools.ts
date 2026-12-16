@@ -1,0 +1,234 @@
+// 12-16 텔레그램 비서 도구: 읽기 도구는 upload-session 액션을 그 사람 이름으로 그대로 부르고(권한은 SQL이 본다),
+// 명령 도구는 실행하지 않고 확인 글(pending)만 만든다 — 실제 실행은 사람이 "예"라고 한 뒤 runCommand.
+import { APP_ACTIONS, type AppCtx } from '../upload-session/actions/app.ts';
+import { N1_ACTIONS } from '../upload-session/actions/n1.ts';
+import { ETC_MERGE_ACTIONS } from '../upload-session/etc_merge.ts';
+import { makeDb } from '../upload-session/db.ts';
+import { dispatchGithub } from '../upload-session/compute.ts';
+import { makeDriveStorage } from '../upload-session/drive.ts';
+import { HttpError } from '../upload-session/errors.ts';
+import type { Env } from '../upload-session/auth.ts';
+import type { FetchFn, Logger } from '../upload-session/google_token.ts';
+import { readQuery, readSchema, type Begin } from './reader.ts';
+import type { Pending, BotUser } from './handler.ts';
+import type { BotEnv } from './tg.ts';
+
+type Schema = Record<string, unknown>;
+export type ToolDef = { name: string; description: string; input_schema: Schema };
+
+const DAY = { type: 'string', description: 'YYYY-MM-DD (리야드 날짜)' };
+const obj = (props: Schema = {}, required: string[] = []): Schema => ({ type: 'object', properties: props, required, additionalProperties: false });
+
+export const READ_TOOLS: ToolDef[] = [
+  { name: 'day_status', description: '그날 조사자별 조사DB 제출·올린 시각·rst 수·영상조사DB, 매일 계산·ETC 병합·iWizard 요청 상태(관리자만)', input_schema: obj({ day: DAY }, ['day']) },
+  { name: 'iwizard_live', description: 'iWizard 실행기(회사 랩탑)가 살아 있는지, 가장 최근 iWizard 요청과 그 로그', input_schema: obj() },
+  { name: 'iwizard_jobs', description: '그날 iWizard 업로드 요청 목록·상태', input_schema: obj({ day: DAY }, ['day']) },
+  { name: 'n1_live', description: 'N1 업로드: 요청 받는 업로더가 살아 있는지, 가장 최근 N1 기록(로그 끝부분), 최근 20건', input_schema: obj() },
+  { name: 'n1_log', description: 'N1 기록 한 건의 전체 로그', input_schema: obj({ id: { type: 'integer' } }, ['id']) },
+  { name: 'failure_log', description: '최근 실패 기록(iWizard·매일 계산·ETC 병합·통제정보·웹훅)', input_schema: obj({ days: { type: 'integer', minimum: 1, maximum: 365 } }) },
+  { name: 'db_schema', description: '자유 조회(query)로 볼 수 있는 표와 칸 목록. query 전에 먼저 본다', input_schema: obj() },
+  { name: 'query', description: '읽기 전용 SQL(select 한 문장, 최대 500행, 10초). 쓰기·비밀 칸은 DB가 막는다', input_schema: obj({ sql: { type: 'string' } }, ['sql']) },
+];
+
+export const COMMAND_TOOLS: ToolDef[] = [
+  { name: 'compute_request', description: '그날 매일 계산을 다시 돌린다(실행 전 사람 확인)', input_schema: obj({ day: DAY }, ['day']) },
+  { name: 'etc_merge_request', description: 'ETC 병합 요청 — 사람이 버튼으로 날짜를 고른다. 날짜를 모르면 오늘로 부르면 된다', input_schema: obj({ day: DAY }, ['day']) },
+  { name: 'iwizard_request', description: 'iWizard 업로드 요청 — 사람이 버튼으로 날짜·올릴 조사자를 고른다. 날짜를 모르면 오늘로, 말한 사람이 있으면 names·videos(영상조사DB)로 미리 체크',
+    input_schema: obj({ day: DAY, names: { type: 'array', items: { type: 'string' } }, videos: { type: 'array', items: { type: 'string' } } }, ['day']) },
+  { name: 'n1_request', description: 'N1 업로드 요청 — 사람이 버튼으로 날짜를 고른다(날짜를 모르면 오늘로). 사용자 PC 업로더가 가져가 올린다',
+    input_schema: obj({ day: DAY, use_r: { type: 'boolean' } }, ['day']) },
+  // 12-16(사용자 「N1 멈췄는데 취소를 못해」): 가장 최근 대기·진행 중 요청을 취소(N1은 iWizard 켜기 전, iWizard는 업로드 시작 전까지)
+  { name: 'n1_cancel', description: '가장 최근 대기·진행 중인 N1 업로드 요청 취소(iWizard를 켜기 전이면 됨, 실행 전 사람 확인)', input_schema: obj() },
+  { name: 'iwizard_cancel', description: '가장 최근 대기·받는 중인 iWizard 업로드 요청 취소(업로드 시작 전이면 됨, 실행 전 사람 확인)', input_schema: obj() },
+];
+// 12-16(사용자 「위클리 캡쳐해서 보내달라니까 이해를 못하네」): 등록된 사람 누구나 — GitHub 러너가 대시보드 위클리를 찍어 이 방으로(클라우드 저장 없음)
+export const WEEKLY_TOOL: ToolDef = { name: 'weekly_shot', description: '대시보드 위클리(주간 보고 지도) 캡처를 텔레그램 사진으로 받는다 — 사람이 버튼으로 날짜·도시·메인도로/골목길을 고른다. 날짜를 모르면 오늘로', input_schema: obj({ day: DAY, city_id: { type: 'integer' } }, ['day']) };
+// 12-16(사용자 「텔레그램으로 파일 저장 요청 → 업로더 받는 곳에」): 등록된 사람 누구나 내 PC로, 관리자는 다른 사람 PC로도
+export const PC_GET_TOOL: ToolDef = { name: 'pc_get', description: '파일을 업로더 PC(기본 = 요청한 사람 PC)의 받는 곳(또는 말한 폴더)에 저장 — kind: etc(ETC 병합본)·control(통제정보)·shp(iWizard SHP)·weekly(위클리 캡처 이미지). 사람이 버튼으로 마저 고른다. 날짜를 모르면 오늘로',
+  input_schema: obj({ day: DAY, kind: { type: 'string', enum: ['etc', 'control', 'shp', 'weekly'] }, target: { type: 'string', description: '받을 PC 주인 이름(관리자만 다른 사람)' }, folder: { type: 'string', description: '저장할 폴더(예: D:\\보고서) — 말했을 때만' }, city_id: { type: 'integer' } }, ['day']) };
+// 12-16(사용자 「텔레그램으로 조사db 업로드도 되게 해줘. 본인 컴퓨터에서만」)
+export const PC_UPLOAD_TOOL: ToolDef = { name: 'pc_upload', description: '요청한 사람 본인 PC의 업로더가 그날(14일 안) 조사DB를 올린다 — 사람이 버튼으로 날짜를 고른다. 날짜를 모르면 오늘로. 다른 사람 PC는 안 됨', input_schema: obj({ day: DAY }, ['day']) };
+const COMMANDS = new Set([...COMMAND_TOOLS.map((t) => t.name), 'weekly_shot', 'pc_get', 'pc_upload']);
+export const isCommand = (name: string) => COMMANDS.has(name);
+
+/** 확인 글은 모델이 아니라 코드가 만든다(무엇을 실행하는지 그대로 보이게). */
+export function pendingFor(tool: string, args: Record<string, unknown>): Pending {
+  const day = String(args.day ?? '');
+  const summary = {
+    compute_request: `${day} 매일 계산 다시 돌리기`,
+    etc_merge_request: `${day} ETC 병합 요청`,
+    iwizard_request: `${day} iWizard 업로드 요청` + (Array.isArray(args.names) ? ` — ${[...args.names as string[], ...((args.videos as string[]) ?? []).map((v) => `${v}(영상)`)].join(', ')}` : ' — 그날 조사DB 전원(현장 조사자 빼고)'),
+    n1_request: `${day} N1 업로드 요청` + (args.use_r === false ? '(_R 없이)' : ''),
+    weekly_shot: `${day} 위클리 캡처`,
+    pc_get: `${day} PC로 받기`,
+    pc_upload: `${day} 조사DB 올리기`,
+    n1_cancel: '가장 최근 N1 요청 취소',
+    iwizard_cancel: '가장 최근 iWizard 요청 취소',
+  }[tool] ?? tool;
+  return { tool, args, summary };
+}
+
+const ERR: Record<string, string> = {
+  forbidden: '권한이 없습니다(관리자만)', conflict: '이미 대기·진행 중인 요청이 있습니다(iWizard는 그날 같은 조사자가 든 요청이 끝난 뒤 다시)', bad_request: '날짜나 값이 맞지 않습니다',
+  github_not_configured: 'GitHub 연결이 설정되지 않았습니다', compute_running: '이미 계산 중입니다', dispatch_failed: 'GitHub 실행 요청이 실패했습니다',
+  not_found: '없습니다', bad_sql: 'select 한 문장만, 쓸 수 없는 함수 없이 써 주세요',
+  reader_unavailable: '자유 조회 설정이 안 되어 있습니다(관리자: ai_reader 마이그레이션 확인)',
+};
+export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? e.code : e instanceof Error && /permission denied/.test(e.message) ? '볼 수 없는 표·칸입니다' : '처리하지 못했습니다');
+
+export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Begin, now: () => Date = () => new Date()) {
+  const db = makeDb(env as unknown as Env, fetchFn, log);
+  const ctxFor = (name: string): AppCtx => ({
+    db, name, now: now(), storage: makeDriveStorage(env as unknown as Env, fetchFn, log), env: env as unknown as Env, origin: null, fetchFn, log,
+  });
+
+  async function readTool(user: BotUser, name: string, input: Record<string, unknown>): Promise<unknown> {
+    const ctx = ctxFor(user.name);
+    switch (name) {
+      case 'day_status': return APP_ACTIONS.admin_day(ctx, { day: input.day });
+      case 'iwizard_live': return APP_ACTIONS.iwizard_live(ctx, {});
+      case 'iwizard_jobs': return APP_ACTIONS.iwizard_jobs(ctx, { day: input.day });
+      case 'n1_live': {
+        const r = await N1_ACTIONS.n1_live(ctx, {}) as { job?: { log?: string } | null };
+        if (r.job?.log) r.job.log = r.job.log.slice(-3000); // 끝부분만(전체는 n1_log)
+        return r;
+      }
+      case 'n1_log': return N1_ACTIONS.n1_log(ctx, { id: input.id });
+      case 'failure_log': return APP_ACTIONS.failure_log(ctx, { days: input.days ?? 7 });
+      case 'db_schema': return readSchema(begin);
+      case 'query': return readQuery(begin, input.sql);
+    }
+    throw new HttpError(400, 'bad_request');
+  }
+
+  async function runCommand(user: BotUser, tool: string, args: Record<string, unknown>, chat?: number): Promise<string> {
+    // 12-16: 텔레그램에서 요청한 것은 진행·완료 알림을 그 방으로(20261216000600 bot_set_notify)
+    const notify = async (kind: string, id: unknown) => { if (chat != null) await db.rpc('bot_set_notify', { p_kind: kind, p_id: id, p_chat: chat }).catch(() => {}); };
+    if (tool === 'weekly_shot') return weekly(args, chat);
+    if (tool === 'pc_get') return pcGet(user, args, chat);
+    if (tool === 'pc_upload') return pcGet(user, { day: args.day, kind: 'upload' }, chat); // 본인 PC만(서버도 본다)
+    if (!user.can_command) return '명령 권한이 없습니다(웹 [설정] 「텔레그램 비서」에서 [명령 가능]을 켜야 합니다).';
+    const ctx = ctxFor(user.name);
+    const day = args.day;
+    try {
+      switch (tool) {
+        case 'compute_request': {
+          const r = await APP_ACTIONS.compute_request(ctx, { day }) as { run_id: number };
+          return `${day} 매일 계산을 요청했습니다(run ${r.run_id}). 몇 분 뒤 "계산 결과?"로 물어보세요.`;
+        }
+        case 'etc_merge_request':
+          await ETC_MERGE_ACTIONS.etc_merge_request(ctx, { day });
+          return `${day} ETC 병합을 요청했습니다. 몇 분 뒤 끝납니다.`;
+        case 'iwizard_request': {
+          let { names, videos } = args as { names?: string[]; videos?: string[] };
+          if (!Array.isArray(names)) {
+            const c = await APP_ACTIONS.iwizard_candidates(ctx, { day }) as { names?: string[]; field?: string[] };
+            const field = new Set(c.field ?? []);
+            names = (c.names ?? []).filter((n) => !field.has(n));
+            videos = [];
+          }
+          const id = await APP_ACTIONS.iwizard_request(ctx, { day, names, videos: videos ?? [] });
+          await notify('iwizard', id);
+          return `iWizard 요청 ${id}번을 등록했습니다 — ${day} · ${[...names, ...(videos ?? []).map((v) => `${v}(영상)`)].join(', ')}. 회사 랩탑이 가져가 올립니다. 단계·결과는 여기로 알려 드립니다.`;
+        }
+        case 'n1_cancel': {
+          const job = ((await N1_ACTIONS.n1_live(ctx, {})) as { job?: { id: number; status: string } | null }).job;
+          if (!job || !['pending', 'running'].includes(job.status)) return '취소할 N1 요청이 없습니다(대기·진행 중인 것이 없음).';
+          try {
+            await N1_ACTIONS.n1_cancel(ctx, { id: job.id });
+          } catch (e) {
+            if (e instanceof HttpError && e.code === 'conflict') return `N1 ${job.id}번은 이미 iWizard를 켜서 올리는 중이라 취소할 수 없습니다.`;
+            throw e;
+          }
+          return `N1 ${job.id}번을 취소했습니다.`;
+        }
+        case 'iwizard_cancel': {
+          const job = ((await APP_ACTIONS.iwizard_live(ctx, {})) as { job?: { id: number; status: string } | null }).job;
+          if (!job || !['pending', 'claimed'].includes(job.status)) return '취소할 iWizard 요청이 없습니다(대기·진행 중인 것이 없음).';
+          try {
+            await APP_ACTIONS.iwizard_cancel(ctx, { id: job.id });
+          } catch (e) {
+            if (e instanceof HttpError && e.code === 'conflict') return `iWizard 요청 ${job.id}번은 이미 업로드를 시작해서 취소할 수 없습니다.`;
+            throw e;
+          }
+          return `iWizard 요청 ${job.id}번을 취소했습니다.`;
+        }
+        case 'n1_request': {
+          const id = await N1_ACTIONS.n1_request(ctx, { day, use_r: args.use_r ?? true });
+          await notify('n1', id);
+          const live = await N1_ACTIONS.n1_live(ctx, {}) as { now: string; worker_seen: string | null };
+          const ago = live.worker_seen ? (Date.parse(live.now) - Date.parse(live.worker_seen)) / 1000 : Infinity;
+          return `N1 요청 ${id}번을 등록했습니다 — ${day}.` + (ago > 90
+            ? ' ⚠ 요청 받는 업로더가 지금 응답이 없습니다(꺼져 있거나 「이 PC에서 N1 요청 받기」가 꺼짐) — 켜지면 그때 올립니다.'
+            : ' 업로더가 30초 안에 가져가 올립니다. "N1 로그"로 진행을 볼 수 있습니다. 시작·결과는 여기로 알려 드립니다.');
+        }
+      }
+      return '모르는 명령입니다.';
+    } catch (e) {
+      log('bot_cmd', tool, e instanceof HttpError ? e.code : 'error');
+      return `실행하지 못했습니다: ${errText(e)}`;
+    }
+  }
+
+  // 12-16 버튼 고르기용 그날 후보(업로더 요청 창과 같은 iwizard_candidates)
+  const cands = async (user: BotUser, day: string) => {
+    const c = await APP_ACTIONS.iwizard_candidates(ctxFor(user.name), { day }) as { names?: string[]; videos?: string[]; field?: string[] };
+    return { names: c.names ?? [], videos: c.videos ?? [], field: c.field ?? [] };
+  };
+
+  // 12-16 위클리 캡처: 도시 목록(읽기 전용 조회)·GitHub 러너에 맡기기(weekly-shot.yml)
+  // 12-16(사용자 「리야드 외 다른 지역 선택이 안되고」): 운영 DB(postgres.js)는 bigint를 글자("8")로 준다 — 버튼(숫자 비교)이 안 맞았다
+  const cities = async () => ((await readQuery(begin, 'select id, name from cities order by name')) as { rows: { id: unknown; name: string }[] })
+    .rows.map((r) => ({ id: Number(r.id), name: r.name }));
+  async function weekly(args: Record<string, unknown>, chat?: number): Promise<string> {
+    const a = args as { day?: unknown; city?: unknown; tabs?: unknown; cities?: { id: number; name: string }[] };
+    const tabs = Array.isArray(a.tabs) ? a.tabs.filter((x) => x === 'main' || x === 'alley') : ['main'];
+    if (chat == null || typeof a.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(a.day) || !Number.isSafeInteger(a.city) || !tabs.length) {
+      return '날짜·도시·종류(메인도로/골목길)를 골라 주세요.';
+    }
+    try {
+      await dispatchGithub(env as unknown as Env, fetchFn, 'weekly_shot', { chat, city_id: a.city, day: a.day, tabs: tabs.join(',') });
+    } catch (e) {
+      log('bot_cmd', 'weekly_shot', e instanceof HttpError ? e.code : 'error');
+      return `위클리 캡처를 맡기지 못했습니다: ${errText(e)}`;
+    }
+    const city = a.cities?.find((c) => c.id === a.city)?.name ?? '';
+    return `📸 위클리 캡처를 맡겼습니다 — ${a.day} · ${city} · ${tabs.map((k) => (k === 'main' ? '메인도로' : '골목길')).join('·')}. 1~2분 뒤 여기로 사진이 옵니다.`;
+  }
+
+  // 12-16 PC로 받기: 업로더가 30초마다 가져간다(app_pc_job_request — 다른 사람 PC는 SQL이 관리자만). 위클리는 러너가 찍어 잠깐 DB에 둔다.
+  const pcPeople = async () => (await db.rpc<string[]>('bot_pc_people', {})) ?? [];
+  async function pcGet(user: BotUser, args: Record<string, unknown>, chat?: number): Promise<string> {
+    const a = args as { day?: unknown; kind?: unknown; target?: unknown; folder?: unknown; city?: unknown; tabs?: unknown; cities?: { id: number; name: string }[] };
+    const kind = String(a.kind ?? '');
+    const tabs = Array.isArray(a.tabs) ? a.tabs.filter((x) => x === 'main' || x === 'alley') : [];
+    if (typeof a.day !== 'string' || !['etc', 'control', 'shp', 'weekly', 'upload'].includes(kind) || (kind === 'weekly' && (!tabs.length || !Number.isSafeInteger(a.city)))) {
+      return '무엇·날짜(위클리는 도시·종류)를 골라 주세요.';
+    }
+    const target = kind === 'upload' ? user.name : typeof a.target === 'string' && a.target ? a.target : user.name;
+    const folder = kind !== 'upload' && typeof a.folder === 'string' && a.folder.trim() ? a.folder.trim() : null;
+    let r: { id: number; worker_seen: string | null };
+    try {
+      r = await db.rpc('app_pc_job_request', { p_actor: user.name, p_target: target, p_kind: kind, p_day: a.day, p_folder: folder,
+        p_params: kind === 'weekly' ? { city_id: a.city, tabs } : {}, p_chat: chat ?? null, p_files: kind === 'weekly' ? tabs.length : 0 });
+      if (kind === 'weekly') await dispatchGithub(env as unknown as Env, fetchFn, 'weekly_shot', { chat: chat ?? 0, city_id: a.city, day: a.day, tabs: tabs.join(','), pc_job: r.id });
+    } catch (e) {
+      log('bot_cmd', 'pc_get', e instanceof HttpError ? e.code : 'error');
+      if (e instanceof HttpError && e.code === 'bad_request' && folder) return '폴더는 D:\\보고서처럼 드라이브부터 적어 주세요.';
+      if (e instanceof HttpError && kind === 'upload') return e.code === 'conflict' ? `${a.day} 조사DB 올리기가 이미 대기·진행 중입니다.` : e.code === 'bad_request' ? '올리기는 오늘부터 14일 전까지만 됩니다.' : `올리기 요청을 못 했습니다: ${errText(e)}`;
+      return `받기 요청을 못 했습니다: ${errText(e)}`;
+    }
+    const seen = r.worker_seen ? Date.now() - Date.parse(r.worker_seen) : Infinity;
+    const what = { etc: 'ETC 병합본', control: '통제정보', shp: 'iWizard SHP', weekly: '위클리 캡처', upload: '조사DB' }[kind];
+    if (kind === 'upload') {
+      return `📤 ${a.day} 조사DB 올리기 → ${target} PC 요청 ${r.id}번.` + (seen < 120_000
+        ? ' 업로더가 곧 올리고, 끝나면 여기로 알려 드립니다.'
+        : ' ⚠ 내 PC 업로더가 지금 꺼져 있는 것 같습니다 — 켜지면 올립니다(하루 안).');
+    }
+    return `📥 ${a.day} ${what} → ${target} PC(${folder ?? '받는 곳'}) 요청 ${r.id}번.` + (seen < 120_000
+      ? ' 업로더가 곧 받고, 끝나면 여기로 알려 드립니다.'
+      : ' ⚠ 그 PC 업로더가 지금 꺼져 있는 것 같습니다(또는 v76 전 업로더) — 켜지면 받습니다(하루 안).');
+  }
+
+  return { readTool, runCommand, cands, cities, pcPeople };
+}

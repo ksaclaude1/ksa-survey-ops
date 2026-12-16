@@ -1,0 +1,21 @@
+{
+  "kinds": {
+    "DB":     {"patterns": ["DB/etc.db"],              "ext": [".db"],
+               "rel_patterns": ["^DB/etc\\.db$"]},
+    "GPSLog": {"patterns": ["GPSLog/{day}*/GPS{day}??.txt"], "ext": [".txt"],
+               "rel_patterns": ["^GPSLog/{day}[A-Za-z0-9_]{0,40}/GPS{day}\\d{2}\\.txt$"]},
+    "Log":    {"patterns": ["Log/{day}_*.gwl"],        "ext": [".gwl"],
+               "rel_patterns": ["^Log/{day}_[^/]+\\.gwl$"]},
+    "Link":   {"patterns": ["Link/{day}_*.link"],      "ext": [".link"],
+               "rel_patterns": ["^Link/{day}_[^/]+\\.link$"]},
+    "rst":    {"patterns": [],                          "ext": [".rst", ".txt"],
+               "rel_patterns": ["^rst/[^/]+\\.(rst|txt)$"]}
+  },
+  "max_file_bytes": 209715200,
+  "max_files_per_day": 500,
+  "max_bytes_per_day": 314572800,
+  "max_issued_bytes_per_day": 629145600,
+  "max_gpslog_dirs_per_day": 3,
+  "max_replacements_per_file": 5,
+  "reserved": ["link_md5.txt", "_manifest.json"]
+}

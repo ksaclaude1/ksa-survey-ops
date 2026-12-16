@@ -1,0 +1,11 @@
+{
+  "_": "63차 메인 링크 묶음 배정 공유 골든 — engine assign_links(link_idx)와 web linkmatch.assignMainLists가 같은 기대값. 링크 수 n, 바운더리는 bid 순으로 앞이 먼저 가져감, 범위 밖·중복 번호는 뺌, 결과는 정렬.",
+  "n": 10,
+  "boundaries": [
+    {"bid": "M-B", "link_idx": [5, 3, 3, 4]},
+    {"bid": "M-A", "link_idx": [9, 1, 2, 3, 12, -1]},
+    {"bid": "M-C", "link_idx": [2, 7]},
+    {"bid": "M-D", "link_idx": []}
+  ],
+  "expected": {"M-A": [1, 2, 3, 9], "M-B": [4, 5], "M-C": [7], "M-D": []}
+}

@@ -1,0 +1,8 @@
+# KSA Explorer drive area v2
+[Polygon]
+21.00000 39.20000
+21.05000 39.25000
+21.00000 39.35000
+[SelectedLinkOffsets]
+7 21.01000 39.21000
+8 21.01000 39.31000

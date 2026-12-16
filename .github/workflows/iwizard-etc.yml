@@ -1,0 +1,100 @@
+name: iWizard ETC 합치기
+
+# 178차: iWizard 작업에서 같은 날·같은 이름의 조사DB·영상조사DB etc.db를 하나로(ci/iwizard_etc.py). 중개 함수 iwizard_etc_merge가
+# repository_dispatch(iwizard_etc, {job, day, names, nonce})로 부른다. ETC 병합(etc-merge.yml)과 같은 Windows·Access 엔진·툴킷.
+on:
+  repository_dispatch:
+    types: [iwizard_etc]
+
+concurrency:
+  group: iwizard-etc
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 보안: payload는 env로만 건네고 모양을 다시 검사한다(etc-merge.yml과 같음). 이름 목록은 JSON 그대로 Python이 검사.
+      - name: 인자 검사
+        id: args
+        shell: bash
+        env:
+          JOB: ${{ github.event.client_payload.job }}
+          DAY: ${{ github.event.client_payload.day }}
+          NONCE: ${{ github.event.client_payload.nonce }}
+        run: |
+          [[ "$JOB" =~ ^[0-9]{1,12}$ ]] || { echo "잘못된 job" >&2; exit 1; }
+          [[ "$DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "잘못된 day" >&2; exit 1; }
+          [[ "$NONCE" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "잘못된 nonce" >&2; exit 1; }
+          { echo "job=$JOB"; echo "day=$DAY"; echo "nonce=$NONCE"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: .cache/ace
+          key: ace-x64-2016-04e96c9f
+
+      # etc-merge.yml과 같은 검증된 설치(sha256 + Microsoft 서명)
+      - name: Access Database Engine 설치
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = '04E96C9F1A1F7D251A88AECECF1DC10FF65950392787427C00814A43308003DE'
+          $exe = '.cache/ace/accessdatabaseengine_X64.exe'
+          if (-not (Test-Path $exe)) {
+            New-Item -ItemType Directory -Force -Path .cache/ace | Out-Null
+            Invoke-WebRequest -Uri 'https://download.microsoft.com/download/3/5/C/35C84C36-661A-44E6-9324-8786B8DBE231/accessdatabaseengine_X64.exe' -OutFile $exe
+          }
+          $got = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $sig = Get-AuthenticodeSignature $exe
+          if ($got -ne $sha -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            Remove-Item $exe -Force
+            throw "설치 파일 검증 실패 (sha256 $got, 서명 $($sig.Status))"
+          }
+          $p = Start-Process -FilePath $exe -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "설치 실패 exit $($p.ExitCode)" }
+          $d = @(Get-OdbcDriver -Platform 64-bit | Where-Object Name -eq 'Microsoft Access Driver (*.mdb, *.accdb)')
+          if ($d.Count -eq 0) { throw 'Access ODBC 드라이버가 없습니다' }
+
+      - name: etc.db 합치기
+        id: merge
+        shell: bash
+        env:
+          ARG_JOB: ${{ steps.args.outputs.job }}
+          ARG_DAY: ${{ steps.args.outputs.day }}
+          ARG_NONCE: ${{ steps.args.outputs.nonce }}
+          IWIZARD_NAMES: ${{ toJSON(github.event.client_payload.names) }}
+          PYTHONUTF8: '1'
+          PYTHONUNBUFFERED: '1'
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          ETC_DB_PASSWORD: ${{ secrets.ETC_DB_PASSWORD }}
+        run: python -m ci.iwizard_etc --job "$ARG_JOB" --day "$ARG_DAY" --nonce "$ARG_NONCE"
+
+      # 설치 실패 등 병합 단계가 안 돈 채 끝나면 실행기가 40분을 기다리지 않게 실패를 적는다
+      - name: 실패 기록
+        if: (failure() || cancelled()) && steps.merge.outcome == 'skipped' && steps.args.outputs.nonce != ''
+        shell: bash
+        env:
+          ARG_JOB: ${{ steps.args.outputs.job }}
+          ARG_DAY: ${{ steps.args.outputs.day }}
+          ARG_NONCE: ${{ steps.args.outputs.nonce }}
+          IWIZARD_NAMES: ${{ toJSON(github.event.client_payload.names) }}
+          PYTHONUTF8: '1'
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python -m ci.iwizard_etc --job "$ARG_JOB" --day "$ARG_DAY" --nonce "$ARG_NONCE" --abort

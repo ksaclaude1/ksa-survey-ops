@@ -1,0 +1,178 @@
+"""12-16 텔레그램 PC로 받기(업로더): 받는 곳 밑 정해진 자리 또는 요청 폴더에 — ETC 병합본·통제정보·SHP·위클리, 다시 받으면 덮어씀,
+폴더 검사(드라이브부터·시스템 폴더 안 됨), 결과·실패는 서버로."""
+import base64
+import io
+import os
+import zipfile
+
+import pytest
+
+from uploader.webui import controller as ctl
+
+
+def fake_download(listing, root, fetch, relist, progress):
+    for f in listing['files']:
+        p = os.path.join(root, *f['path'].split('/'))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as out:
+            out.write(f['id'].encode())
+    return {'got': len(listing['files']), 'skipped': 0, 'failed': [], 'conflicts': []}
+
+
+class B:
+    def __init__(self):
+        self.updates = []
+        self.job = None
+
+    def etc_merged_file(self, day):
+        return {'id': f'etc-{day}', 'size': 1, 'md5': 'm', 'access_token': 't'} if day == '2026-12-15' else None
+
+    def control_info_mine(self):
+        return {'city_id': 3, 'city': '리야드', 'days': [{'day': '2026-12-16', 'size': 9}, {'day': '2026-12-15', 'size': 7}]}
+
+    def shp_list(self, day):
+        return {'files': [{'id': 'shp-a', 'path': f'{day.replace("-", "")}_SHP/가/a.shp', 'size': 1, 'md5': 'm'}], 'access_token': 't'}
+
+    def pc_job_files(self, id):
+        return [{'name': 'weekly_20261215_3_main.png', 'data': base64.b64encode(b'PNG').decode()}]
+
+    def pc_job_claim(self, worker):
+        job, self.job = self.job, None
+        return job
+
+    def pc_job_update(self, id, status, result=None, error=None):
+        self.updates.append((id, status, result, error))
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(ctl, 'download_day', fake_download)
+    z = io.BytesIO()
+    with zipfile.ZipFile(z, 'w') as f:
+        f.writestr('in/dig.shp', 'S')
+        f.writestr('dig.dbf', 'D')
+    from uploader import control_info
+    monkeypatch.setattr(control_info, 'fetch_zip', lambda b, city, day, size: z.getvalue() if (city, day, size) == (3, '2026-12-15', 7) else 1 / 0)
+    return tmp_path
+
+
+def job(kind, folder=None, id=1, day='2026-12-15'):
+    return {'id': id, 'kind': kind, 'day': day, 'folder': folder, 'params': {}}
+
+
+def test_each_kind_goes_to_its_place_under_root(env):
+    root, b = str(env / 'dl'), B()
+    assert ctl._pc_fetch(b, job('etc'), root) == os.path.join(root, 'ETC', '20261215_ETC', '20261215_ETC_병합본.db')
+    with open(os.path.join(root, 'ETC', '20261215_ETC', '20261215_ETC_병합본.db'), 'rb') as f:
+        assert f.read() == b'etc-2026-12-15'
+    assert ctl._pc_fetch(b, job('control'), root) == os.path.join(root, '통제정보', '20261215_리야드') + ' (2개)'
+    assert sorted(os.listdir(os.path.join(root, '통제정보', '20261215_리야드'))) == ['dig.dbf', 'dig.shp']
+    assert ctl._pc_fetch(b, job('shp'), root) == os.path.join(root, '20261215_SHP') + ' (1개)'
+    assert os.path.isfile(os.path.join(root, '20261215_SHP', '가', 'a.shp'))
+    assert ctl._pc_fetch(b, job('weekly'), root) == os.path.join(root, '위클리') + ' (1장)'
+    with open(os.path.join(root, '위클리', 'weekly_20261215_3_main.png'), 'rb') as f:
+        assert f.read() == b'PNG'
+    assert not [p for p in os.listdir(os.path.join(root, 'ETC', '20261215_ETC')) if p.startswith('.ksa_tg_')]  # 임시 폴더 안 남김
+
+
+def test_requested_folder_and_overwrite(env):
+    b, folder = B(), str(env / '보고서')
+    assert ctl._pc_fetch(b, job('etc', folder), 'unused') == os.path.join(folder, '20261215_ETC_병합본.db')
+    with open(os.path.join(folder, '20261215_ETC_병합본.db'), 'wb') as f:
+        f.write(b'old')
+    ctl._pc_fetch(b, job('etc', folder, id=2), 'unused')  # 다시 받으면 덮어쓴다
+    with open(os.path.join(folder, '20261215_ETC_병합본.db'), 'rb') as f:
+        assert f.read() == b'etc-2026-12-15'
+
+
+def test_missing_and_bad_folder(env, monkeypatch):
+    b = B()
+    with pytest.raises(ctl.UserError, match='2026-12-14 ETC 병합본이 없습니다'):
+        ctl._pc_fetch(b, job('etc', day='2026-12-14'), str(env))
+    with pytest.raises(ctl.UserError, match=r'2026-12-14 통제정보가 없습니다\(가장 최근 2026-12-16\)'):
+        ctl._pc_fetch(b, job('control', day='2026-12-14'), str(env))
+    with pytest.raises(ctl.UserError, match='폴더를 쓸 수 없습니다'):
+        ctl._pc_fetch(b, job('etc', 'reports'), str(env))
+    monkeypatch.setenv('WINDIR', str(env / 'Windows'))
+    with pytest.raises(ctl.UserError, match='시스템 폴더'):
+        ctl._pc_fetch(b, job('etc', str(env / 'Windows' / 'x')), str(env))
+
+
+def test_poll_runs_job_and_reports(env, tmp_path, monkeypatch):
+    from uploader import config
+    from uploader.webui.controller import Controller
+    monkeypatch.setattr(ctl, 'RST_DIR', str(tmp_path / 'no-rst'))
+    monkeypatch.setattr(ctl, 'find_romio', lambda: None)
+    ran = []
+    monkeypatch.setattr(ctl.threading, 'Thread', lambda target, args=(), daemon=None: ran.append((target, args)) or
+                        type('T', (), {'start': lambda self: None})())
+    state = tmp_path / 'state'
+    state.mkdir()
+    config.save(str(state), {'name': '조사자', 'token': 't', 'download_root': str(tmp_path / 'dl')})
+    b = B()
+    c = Controller(str(state), lambda tok: b, lambda: '20261216')
+    assert c.pc_poll() is False  # 요청 없음
+    b.job = job('etc', id=7)
+    assert c.pc_poll() is True
+    target, args = [r for r in ran if r[0].__name__ == '_pc_work'][0]
+    target(*args)
+    assert b.updates[-1][:2] == (7, 'done') and b.updates[-1][2].endswith('20261215_ETC_병합본.db')
+    b.job = job('etc', id=8, day='2026-12-14')
+    ran.clear()
+    c.pc_poll()
+    target, args = [r for r in ran if r[0].__name__ == '_pc_work'][0]
+    target(*args)
+    assert b.updates[-1][:2] == (8, 'failed') and '병합본이 없습니다' in b.updates[-1][3]
+    assert c.pc_busy is False
+    c.cfg['pc_jobs'] = False  # 끈 PC는 묻지도 않는다
+    b.job = job('etc', id=9)
+    assert c.pc_poll() is False and b.job is not None
+
+
+def _controller(tmp_path, monkeypatch, b):
+    from uploader import config
+    from uploader.webui.controller import Controller
+    monkeypatch.setattr(ctl, 'RST_DIR', str(tmp_path / 'no-rst'))
+    monkeypatch.setattr(ctl, 'find_romio', lambda: None)
+    state = tmp_path / 'state'
+    state.mkdir()
+    config.save(str(state), {'name': '조사자', 'token': 't'})
+    return Controller(str(state), lambda tok: b, lambda: '20261216')
+
+
+def test_1216_upload_job_runs_normal_upload_and_reports(tmp_path, monkeypatch):
+    """12-16 「텔레그램으로 조사db 업로드 — 본인 컴퓨터에서만」: 그날로 바꿔 [조사DB 올리기]와 똑같이 → 끝까지 기다려 결과 글, 고른 날은 되돌림."""
+    c = _controller(tmp_path, monkeypatch, B())
+    c.set_day('20261214')  # 이 PC 화면에서 고르던 날
+    seen = []
+
+    def fake_upload():
+        seen.append(c._day())
+        c.busy = True
+        import threading
+        threading.Timer(0.5, lambda: setattr(c, 'busy', False)).start()
+    monkeypatch.setattr(c, 'upload', fake_upload)
+    monkeypatch.setattr(c, 'state', lambda: {'tone': 'ok', 'title': '올렸습니다', 'detail': '파일 12개'})
+    assert c._pc_upload({'id': 3, 'kind': 'upload', 'day': '2026-12-15'}) == '올렸습니다 — 파일 12개'
+    assert seen == ['20261215'] and c._day() == '20261214'
+
+    monkeypatch.setattr(c, 'state', lambda: {'tone': 'err', 'title': '올리지 못했습니다', 'detail': '링크 파일이 없습니다'})
+    with pytest.raises(ctl.UserError, match='올리지 못했습니다 — 링크 파일이 없습니다'):
+        c._pc_upload({'id': 4, 'kind': 'upload', 'day': '2026-12-15'})
+
+    def busy():
+        raise ctl.Busy('이미 올리는 중입니다')
+    monkeypatch.setattr(c, 'upload', busy)
+    with pytest.raises(ctl.UserError, match='이미 올리는 중'):
+        c._pc_upload({'id': 5, 'kind': 'upload', 'day': '2026-12-15'})
+    assert c._day() == '20261214'
+    with pytest.raises(ctl.UserError):
+        c._pc_upload({'id': 6, 'kind': 'upload', 'day': '2026-11-01'})  # 14일 넘게 전(set_day가 막음)
+
+
+def test_1216_pc_jobs_switch_saved(tmp_path, monkeypatch):
+    from uploader import config
+    c = _controller(tmp_path, monkeypatch, B())
+    assert c.pc_jobs_on() is True  # 없으면 켜짐
+    c.set_pc_jobs(False)
+    assert config.load(str(tmp_path / 'state'))['pc_jobs'] is False and c.pc_jobs_on() is False

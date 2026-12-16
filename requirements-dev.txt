@@ -1,0 +1,5 @@
+pyinstaller==6.22.2
+# 12-09 업로더 [N1 업로드]가 iWizard를 조작한다(ci/iwizard_oci.py) — exe에 같이 묶인다. 실행기(build_iwizard_agent.ps1)와 같은 판
+pywinauto==0.6.9
+comtypes==1.4.17
+-r requirements-digging.txt

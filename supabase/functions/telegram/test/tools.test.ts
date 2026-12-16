@@ -1,0 +1,67 @@
+// 12-16 텔레그램 비서 명령 실행(runCommand)·읽기 도구가 그 사람 이름·권한으로 기존 액션을 부르는지(진짜 DB)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makePg } from '../../upload-session/test/pg.ts';
+import { SERVICE_KEY } from '../../upload-session/test/helpers.ts';
+import type { Begin } from '../reader.ts';
+import { makeTools } from '../tools.ts';
+
+test('12-16 tools: N1 요청·권한·오류 문구·읽기', async (t) => {
+  const pg = await makePg();
+  t.after(() => pg.close());
+  await pg.query(`insert into users (name, pin_entry, is_admin) values ('배준호', 'x', true), ('조사자', 'y', false)`);
+  const env = { SUPABASE_URL: 'https://proj.supabase.test', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+    GOOGLE_CLIENT_ID: 'i', GOOGLE_CLIENT_SECRET: 's', GOOGLE_REFRESH_TOKEN: 'r', TOKEN_SECRET: 'x'.repeat(43) };
+  const tools = makeTools(env, pg.fetch, () => {}, pg.transaction as Begin, () => new Date('2026-12-16T09:00:00Z'));
+  const admin = { name: '배준호', is_admin: true, can_command: true };
+
+  assert.match(await tools.runCommand({ ...admin, can_command: false }, 'n1_request', { day: '2026-12-15' }), /명령 권한이 없습니다/);
+  const r = await tools.runCommand(admin, 'n1_request', { day: '2026-12-15', use_r: false });
+  assert.match(r, /N1 요청 \d+번을 등록했습니다 — 2026-12-15\. ⚠ 요청 받는 업로더가 지금 응답이 없습니다/);
+  assert.deepEqual(await pg.query(`select day::text, use_r, requested_by, status from n1_requests`),
+    [{ day: '2026-12-15', use_r: false, requested_by: '배준호', status: 'pending' }]);
+  assert.match(await tools.runCommand(admin, 'n1_request', { day: '2026-12-15' }), /이미 대기·진행 중/);
+  assert.match(await tools.runCommand(admin, 'compute_request', { day: '2026-12-15' }), /GitHub 연결이 설정되지 않았습니다/);
+
+  await assert.rejects(tools.readTool({ name: '조사자', is_admin: false, can_command: false }, 'n1_live', {}), /forbidden/);
+  const live = await tools.readTool(admin, 'n1_live', {}) as { recent: unknown[] };
+  assert.equal(live.recent.length, 1);
+  assert.deepEqual(await tools.readTool(admin, 'query', { sql: 'select count(*)::int as n from n1_requests' }), { rows: [{ n: 1 }], truncated: false });
+});
+
+test('12-16 위클리 캡처: 등록된 사람 누구나 — GitHub 러너에 weekly_shot(방·도시·날짜·종류), 도시 목록', async (t) => {
+  const sent: { event_type: string; client_payload: Record<string, unknown> }[] = [];
+  const github = async (url: string | URL | Request, init?: RequestInit) => {
+    assert.ok(String(url).startsWith('https://api.github.com/repos/owner/repo/dispatches'));
+    sent.push(JSON.parse(String(init?.body)));
+    return new Response(null, { status: 204 });
+  };
+  const pg = await makePg(github as never);
+  t.after(() => pg.close());
+  await pg.query(`insert into cities (name) values ('제다'), ('리야드')`);
+  const env = { SUPABASE_URL: 'https://proj.supabase.test', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, GITHUB_REPO: 'owner/repo', GITHUB_TOKEN: 'ghp_x' };
+  const tools = makeTools(env, pg.fetch, () => {}, pg.transaction as Begin, () => new Date('2026-12-16T09:00:00Z'));
+  const cities = await tools.cities();
+  assert.deepEqual(cities.map((c) => c.name), ['리야드', '제다']);
+  assert.ok(cities.every((c) => typeof c.id === 'number')); // 운영 DB는 bigint를 글자로 — 숫자로 바꿔 둔다
+  const surveyor = { name: '조사자', is_admin: false, can_command: false };
+  const r = await tools.runCommand(surveyor, 'weekly_shot', { day: '2026-12-15', city: cities[1].id, tabs: ['main', 'alley'], cities }, -500);
+  assert.match(r, /위클리 캡처를 맡겼습니다 — 2026-12-15 · 제다 · 메인도로·골목길/);
+  assert.deepEqual(sent, [{ event_type: 'weekly_shot', client_payload: { chat: -500, city_id: cities[1].id, day: '2026-12-15', tabs: 'main,alley' } }]);
+  assert.match(await tools.runCommand(surveyor, 'weekly_shot', { day: '2026-12-15', city: cities[1].id, tabs: [] }, -500), /골라 주세요/);
+  assert.equal(sent.length, 1);
+
+  // 12-16 PC로 받기: 요청 줄이 생기고, 위클리는 러너에 pc_job으로(채팅 대신 PC로), 남의 PC는 관리자만
+  await pg.query(`insert into users (name, pin_entry, is_admin) values ('조사자', 'y', false), ('배준호', 'x', true)`);
+  assert.match(await tools.runCommand(surveyor, 'pc_get', { day: '2026-12-15', kind: 'etc', target: '조사자', folder: null }, 1002),
+    /ETC 병합본 → 조사자 PC\(받는 곳\) 요청 \d+번\. ⚠ 그 PC 업로더가 지금 꺼져/);
+  assert.match(await tools.runCommand(surveyor, 'pc_get', { day: '2026-12-15', kind: 'etc', target: '배준호' }, 1002), /권한이 없습니다/);
+  assert.match(await tools.runCommand(surveyor, 'pc_get', { day: '2026-12-15', kind: 'etc', folder: '보고서' }, 1002), /드라이브부터/);
+  const w = await tools.runCommand({ name: '배준호', is_admin: true, can_command: true }, 'pc_get',
+    { day: '2026-12-15', kind: 'weekly', target: '조사자', folder: 'D:\\보고서', city: cities[1].id, tabs: ['alley'] }, -500);
+  assert.match(w, /위클리 캡처 → 조사자 PC\(D:\\보고서\)/);
+  const rows = await pg.query(`select target, kind, folder, files_expected, requested_by from pc_jobs order by id`);
+  assert.deepEqual(rows, [{ target: '조사자', kind: 'etc', folder: null, files_expected: 0, requested_by: '조사자' },
+    { target: '조사자', kind: 'weekly', folder: 'D:\\보고서', files_expected: 1, requested_by: '배준호' }]);
+  assert.deepEqual(sent.at(-1)!.client_payload, { chat: -500, city_id: cities[1].id, day: '2026-12-15', tabs: 'alley', pc_job: 2 });
+});
