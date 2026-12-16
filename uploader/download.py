@@ -108,8 +108,12 @@ def download_day(listing: dict, root: str, fetch: Callable[[str, str], Iterator[
                     out['got'] += 1
                     out['bytes'] += size
         # 그 파일만 실패, 다음 파일 계속. KeyError·ValueError·TypeError = 목록 항목 모양이 이상함(md5·id 없음 등)
-        except (BrokerError, OSError, http.client.HTTPException, KeyError, ValueError, TypeError):
+        except (BrokerError, OSError, http.client.HTTPException, KeyError, ValueError, TypeError) as e:
             out['failed'].append(path if isinstance(path, str) else '?')
+            if 'cause' not in out:  # 12-17 점검: 첫 실패 이유(경로·토큰 없이) — 부르는 쪽이 사람에게 할 일을 알린다
+                out['cause'] = (f'{e.kind} {e.status or ""}'.strip() if isinstance(e, BrokerError)
+                                else f'{type(e).__name__} errno={e.errno}' if isinstance(e, OSError) else type(e).__name__)
+                out['os_error'] = e if isinstance(e, OSError) else None
         progress(i, len(files))
     return out
 

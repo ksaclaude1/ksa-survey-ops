@@ -109,7 +109,7 @@ def test_resume_loop_unexpected_error_returns_failed(tmp_path, monkeypatch, capl
 
     monkeypatch.setattr(resume, 'run_settled', broken_run_job)
     result = resume_loop(Broker('https://example.invalid', 't'), state_dir, sleep=lambda s: None)
-    assert result == 'failed'
+    assert result == 'crashed'  # 12-17 점검: 화면이 [다시 시도] 행을 보이게(__main__._resume → controller.resume_crashed)
     assert 'OSError' in caplog.text and 'secret' not in caplog.text
 
 

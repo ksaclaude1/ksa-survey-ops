@@ -42,7 +42,17 @@ class Broker:
 
     def login(self, name: str, pin: str) -> str:
         """이름+PIN → 토큰(토큰 없이 된다). 틀리면 BrokerError('auth'), 잠겼으면 'bad'(429)."""
-        return self._post({'action': 'login', 'name': name, 'pin': pin})['token']
+        try:
+            return self._post({'action': 'login', 'name': name, 'pin': pin})['token']
+        except BrokerError as e:
+            e.login = True  # 12-17 점검: 화면이 'PIN이 틀림'은 로그인일 때만(다른 요청의 401 = 토큰 만료 → 다시 로그인)
+            raise
+
+    def error_report(self, place: str, message: str, detail: str = '', pc: str = '') -> None:
+        """12-17 점검: 관리자에게 알릴 오류 한 건(서버가 공지·텔레그램). place = 하던 일(≤120), message = 무슨 일·할 일(≤1000),
+        detail = kind·status·errno·타입만(토큰·경로 금지)."""
+        self._post({'action': 'error_report', 'source': '업로더', 'place': place[:120], 'message': message[:1000],
+                    'detail': detail[:300], 'pc': pc[:100]})
 
     def installer_info(self) -> dict | None:
         """43차: 홈페이지에 올린 업로더 exe {name, size, modified, sha256?, version?} 또는 None(아직 안 올림)."""

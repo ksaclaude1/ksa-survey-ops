@@ -39,6 +39,7 @@ def run(tmp_path, monkeypatch):
             self.visible = True
     monkeypatch.setattr(m, '_make_window', lambda controller, poke: Win())
     monkeypatch.setattr(m, '_message_box', lambda text: rec['box'].append(text))
+    monkeypatch.setattr(m, '_window_appears', lambda: True)  # 12-17 점검: 같은 세션(창이 뜸)
     monkeypatch.setattr(m, 'resume_loop', lambda broker, sd, **k: (rec['resume'].append(broker.token), resumed.set()))
     monkeypatch.setattr(m, '_serve', lambda server: rec['servers'].append(server))
     monkeypatch.setattr(uploader, 'BROKER_URL', 'https://x.supabase.co/functions/v1/upload-session')
@@ -61,6 +62,29 @@ def test_second_instance_opens_browser_only(run, tmp_path):
         first.server_close()
     assert rec['browser'] == [m.PORT] and rec['shown'] == []
     assert rec['servers'] == [] and rec['resume'] == [] and rec['box'] == []
+
+
+def test_1217_other_windows_session_says_so(run, tmp_path, monkeypatch):
+    """12-17 점검: 포트는 우리 것인데 이 세션에 창이 안 뜸(다른 Windows 사용자) — 말없이 끝내지 않는다."""
+    rec, _, _ = run
+    monkeypatch.setattr(m, '_window_appears', lambda: False)
+    first = srv.make_server(port=m.PORT)
+    threading.Thread(target=first.serve_forever, args=(0.05,), daemon=True).start()
+    try:
+        assert m.main([]) == 0
+    finally:
+        first.shutdown()
+        first.server_close()
+    assert rec['box'] == [m.OTHER_SESSION]
+
+
+def test_1217_broken_config_says_reset(run, tmp_path, monkeypatch):
+    rec, resumed, _ = run
+    (tmp_path / 'config.json').write_text('{broken', encoding='utf-8')
+    shown = threading.Event()
+    monkeypatch.setattr(m, '_message_box', lambda text: (rec['box'].append(text), shown.set()))
+    assert m.main([]) == 0
+    assert shown.wait(5) and rec['box'] == [m.CONFIG_RESET]
 
 
 def test_second_resume_exits_without_browser(run, tmp_path):

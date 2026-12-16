@@ -40,7 +40,7 @@ def test_config_corrupt_is_set_aside(tmp_path):
     path = tmp_path / 'config.json'
     for broken in (b'{not json', b'[1, 2]', b'\xff\xfe'):
         path.write_bytes(broken)
-        assert config.load(str(tmp_path)) == {}  # 처음 설정 화면이 뜬다
+        assert config.load(str(tmp_path)) == {'_reset': True}  # 처음 설정 화면이 뜬다(12-17: + 다시 로그인 안내)
         assert not path.exists() and (tmp_path / 'config.json.broken').exists()
 
 

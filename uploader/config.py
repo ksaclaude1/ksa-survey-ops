@@ -23,6 +23,7 @@ _ALLOWED_KEYS = ('name', 'romio', 'rst_dir', 'explorer_dir', 'download_root', 'l
                  'etc_safe_fp',  # 12-09: 자동으로 덮어써도 되는 etc.db 지문들(받은 직후·업로드에 담긴 때) '크기:mtime_ns'
                  'backup_dir',  # 12-09: 영상 백업 경로([백업 폴더 생성하기] → 그 아래 {날}_{이름})
                  'n1_fail', 'iwizard_exe',
+                 'n1_started',  # 12-17 점검: iWizard N1 업로드를 켠 날 {YYYYMMDD: 요청 번호} — 끝 기록 없이 남으면 다음에 _R{n}
                  'pc_jobs',  # 12-16 텔레그램 PC로 받기 — false면 이 PC는 안 가져감(없으면 켜짐)
                  'n1_worker')  # 12-16: 「이 PC에서 N1 요청 받기」(요청이 있을 때만 — 자동 업로드 아님)  # 12-09 [N1 업로드]: 날마다 실패 횟수 {YYYYMMDD: n}(업로드명 _R{n}) · iWizard.exe 경로
 
@@ -34,11 +35,11 @@ def load(state_dir: str) -> dict:
     try:
         with open(path, encoding='utf-8') as f:
             cfg = json.load(f)
-    except ValueError:  # JSONDecodeError·UnicodeDecodeError
+    except (ValueError, OSError):  # JSONDecodeError·UnicodeDecodeError · 12-17 점검: 못 읽음(잠김 등)도 — 예전엔 업로더가 말없이 안 켜짐
         cfg = None
     if not isinstance(cfg, dict):
-        os.replace(path, path + '.broken')
-        return {}
+        _set_aside(path)
+        return {'_reset': True}  # __main__이 '다시 로그인' 안내(save는 이 키를 안 쓴다)
     token_dpapi = cfg.pop('token_dpapi', None)
     cfg['token'] = _decrypt(token_dpapi) if token_dpapi else None
     blobs = cfg.pop('accounts_dpapi', None)
@@ -49,6 +50,18 @@ def load(state_dir: str) -> dict:
         accounts[cfg['name']] = cfg['token']  # 고른 사람은 token_dpapi가 기준
     cfg['accounts'] = {n: t for n, t in accounts.items() if t}  # 못 푼 것(다른 PC 등)은 버린다 — 다시 로그인하면 다시 생긴다
     return cfg
+
+
+def _set_aside(path: str) -> None:
+    """깨진 설정을 .broken, .broken1, … 으로 남긴다(앞서 남긴 것을 덮지 않게). 못 옮겨도 시작은 한다."""
+    for i in range(100):
+        dest = path + '.broken' + (str(i) if i else '')
+        if not os.path.exists(dest):
+            try:
+                os.replace(path, dest)
+            except OSError:
+                pass
+            return
 
 
 def _decrypt(token_dpapi: str) -> str | None:

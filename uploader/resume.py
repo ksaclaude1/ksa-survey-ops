@@ -80,8 +80,9 @@ def resume_loop(broker: Broker, state_dir: str, sleep: Callable[[float], None] =
                     return 'done'
                 job = run_settled(job, broker, state_dir)
             except Exception as e:  # 창 없는 exe에선 새어 나간 예외가 traceback 대화상자로 뜬다
-                logging.getLogger(LOGGER_NAME).error('이어올리기 실패: %s', type(e).__name__)  # 메시지엔 경로가 있을 수 있음
-                return 'failed'
+                # 메시지엔 경로가 있을 수 있음 — 타입·errno만. 12-17 점검: 'crashed' = 화면이 [다시 시도] 행을 보인다(__main__._resume)
+                logging.getLogger(LOGGER_NAME).error('이어올리기 실패: %s errno=%s', type(e).__name__, getattr(e, 'errno', ''))
+                return 'crashed'
             if job.state == 'pending':
                 sleep(RETRY_SECONDS['offline'])
             elif job.state in RETRY_SECONDS:
