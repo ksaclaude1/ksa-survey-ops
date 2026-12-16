@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal
 
@@ -91,6 +92,8 @@ def run_settled(job: Job, broker: Broker, state_dir: str) -> Job:
 
 def _stop(job: Job, state_dir: str, kind: str) -> Job:
     job.state = 'failed' if kind in ('bad', 'server') else kind
+    # 12-17 점검: 대기가 언제부터인지 — 자동 다시 시도는 계속하되 오래되면 화면이 할 일을 알린다(controller._waiting_long)
+    job.waiting_since = (job.waiting_since or time.time()) if kind in ('offline', 'server_wait') else None
     save_job(job, state_dir)
     return job
 
@@ -158,7 +161,10 @@ def _upload(job: Job, broker: Broker, state_dir: str) -> Kind | None:
 
 def run_job(job: Job, broker: Broker, state_dir: str) -> Job:
     job.edit_limit = False  # 지난번 멈춘 이유는 이번에 다시 정한다
+    before = sum(f.done for f in job.files)
     kind = _upload(job, broker, state_dir)
+    if sum(f.done for f in job.files) > before:
+        job.waiting_since = None  # 이번에 올라간 게 있다 — 연결은 된다
     if kind is not None:
         return _stop(job, state_dir, kind)
 

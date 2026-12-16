@@ -8,6 +8,7 @@ import re
 
 from uploader.errors import BrokerError
 from uploader.logsetup import LOGGER_NAME
+from uploader.messages import AUTH_DETAIL, BUSY_DEFAULT
 from uploader.webui.controller import Busy, UserError
 from uploader.webui.pick import PickBusy
 
@@ -190,17 +191,19 @@ def error_text(e: BaseException, T: dict) -> str | None:
     """버튼 요청 실패 → 보일 문구. None = 알리지 않음(폴더 창이 이미 떠 있음·문구 없는 Busy). 예전 서버 _guarded + app.js errorText."""
     if isinstance(e, PickBusy):
         return None
-    if isinstance(e, Busy):
-        return e.args[0] if e.args and e.args[0] else None
+    if isinstance(e, Busy):  # 12-17 점검: 문구 없는 Busy도 알린다(예전엔 눌러도 아무 반응 없음)
+        return e.args[0] if e.args and e.args[0] else BUSY_DEFAULT
     if isinstance(e, UserError):
         return e.args[0]
     if isinstance(e, BrokerError):
-        if e.status == 429:
+        logging.getLogger(LOGGER_NAME).info('화면 요청 서버 실패: %s', e)
+        if e.status == 429 and getattr(e, 'login', False):
             return T.get('login_locked')
-        return {'auth': T.get('login_bad_pin'), 'offline': T.get('offline'),
-                'update': T.get('update_required')}.get(e.kind, T.get('retry_later'))
-    if not isinstance(e, ValueError):  # 타입만 남긴다(경로·URL이 메시지에 있을 수 있음, S7/S8)
-        logging.getLogger(LOGGER_NAME).error('화면 요청 실패: %s', type(e).__name__)
+        if e.kind == 'auth':  # 12-17 점검: 'PIN 틀림'은 로그인일 때만 — 그 밖의 401은 토큰 만료
+            return T.get('login_bad_pin') if getattr(e, 'login', False) else AUTH_DETAIL
+        return {'offline': T.get('offline'), 'update': T.get('update_required')}.get(e.kind, T.get('retry_later'))
+    # 타입만 남긴다(경로·URL이 메시지에 있을 수 있음, S7/S8). 12-17 점검: ValueError도(예전엔 남기지 않아 원인을 몰랐다)
+    logging.getLogger(LOGGER_NAME).error('화면 요청 실패: %s', type(e).__name__)
     return T.get('retry_later')
 
 

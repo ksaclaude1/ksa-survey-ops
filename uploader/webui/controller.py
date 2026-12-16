@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import errno
 import logging
 import os
 import re
@@ -25,11 +26,11 @@ from uploader.collect import collect, missing_kinds, rst_bids
 from uploader.config import load, save
 from uploader.discover import find_link_dat, find_romio, romio_running
 from uploader.download import DEFAULT_ROOT, download_day, drive_fetch
-from uploader.errors import BrokerError
+from uploader.errors import BrokerError, UserError, os_cause
 from uploader.history import last_done
 from uploader.job import Job
 from uploader.logsetup import LOGGER_NAME
-from uploader.messages import AUTO_DL_DONE, CLOSE_DAY_WAIT, VIDEO_NO_LAUNCHER
+from uploader.messages import AUTO_DL_DONE, CLOSE_DAY_WAIT, RESUME_CRASHED, VIDEO_NO_LAUNCHER
 from uploader.messages import DASHBOARD_URL, IWIZARD_DONE, NOTICE_NEW
 from uploader.messages import ETC_GET_BUSY, ETC_GET_DONE, ETC_GET_FAILED, ETC_GET_LOCKED, ETC_GET_NONE, NO_ROMIO_FOR_GET
 from uploader.messages import ETC_AUTO_HELD, ETC_BACKUP_FAILED
@@ -128,6 +129,13 @@ def _pc_folder(folder: str) -> str:
     return p
 
 
+def _dl_cause(r: dict) -> str:
+    """12-17 점검: download_day 첫 실패 이유 → 사람이 할 일 한 줄(디스크 꽉 참·잠김은 그대로, 그 밖은 서버 종류와 함께)."""
+    if isinstance(r.get('os_error'), OSError):
+        return os_cause(r['os_error'])
+    return f"서버·인터넷 문제({r.get('cause') or '?'}). 인터넷 연결을 확인하고 잠시 뒤 다시 해 주세요"
+
+
 def _pc_pull(listing: dict, relist, dest: str, tag: str) -> int:
     """Drive 목록을 dest 밑 임시 폴더에 다 받고(md5 확인) 같은 상대 경로로 바꿔 끼운다 — 다시 받으면 덮어쓴다. 받은 파일 수."""
     tmp = os.path.join(dest, f'.ksa_tg_{tag}')
@@ -136,7 +144,9 @@ def _pc_pull(listing: dict, relist, dest: str, tag: str) -> int:
     try:
         r = download_day(listing, tmp, drive_fetch, relist, lambda *_: None)
         if r['failed'] or r['conflicts']:
-            raise UserError(f"받기 실패 {len(r['failed']) + len(r['conflicts'])}개 — 잠시 뒤 다시 요청하세요")
+            logging.getLogger(LOGGER_NAME).warning('텔레그램 받기 파일 실패: %s', r.get('cause'))
+            raise UserError(f"받기 실패 {len(r['failed']) + len(r['conflicts'])}개 — "
+                            + (_dl_cause(r) if r.get('cause') else '잠시 뒤 다시 요청하세요'))
         n = 0
         for here, _dirs, files in os.walk(tmp):
             for name in files:
@@ -243,10 +253,6 @@ class _UnskipFirst:
         return self._b.sessions(day, files, edit)
 
 
-class UserError(ValueError):
-    """args[0] = 화면에 그대로 보일 messages.py 문구. 그 밖의 ValueError 글자는 화면에 내보내지 않는다."""
-
-
 def _is_romio(folder: str) -> bool:
     return os.path.isfile(os.path.join(folder, 'DB', 'etc.db'))
 
@@ -271,6 +277,9 @@ N1_WORKER = socket.gethostname()[:100] or 'uploader'
 
 
 N1_CANCELLED = '취소됨 — iWizard를 켜지 않았습니다'
+OFFLINE_LONG = ('6시간 넘게 못 올리고 있습니다. 와이파이·랜선을 확인하고, 다른 인터넷(휴대폰 핫스팟 등)에 연결해 [지금 다시 시도]를 눌러 주세요. '
+                '계속 안 되면 관리자에게 알려 주세요(관리자에게도 알림이 갑니다). 자동 다시 시도는 계속합니다.')
+N1_NOT_SENT =' ⚠ 결과를 서버에 못 보냈습니다(웹 N1 기록이 실패로 보일 수 있음 — 이 화면 결과가 맞습니다)'
 
 
 class N1Cancelled(UserError):
@@ -357,16 +366,22 @@ class N1Log:
         """iWizard 켜기·로그인처럼 오래 걸리는 동안 바깥 타이머가 부른다."""
         self._push()
 
-    def finish(self, status: str, name=None, error=None, partial=None) -> None:
+    def finish(self, status: str, name=None, error=None, partial=None) -> bool:
         text = self.text()
         self._write(text)
-        self._send(status, tries=4, name=name, error=error, partial=partial, log=text)  # 끝 알림은 몇 번 다시
+        return self._send(status, tries=4, name=name, error=error, partial=partial, log=text)  # 끝 알림은 몇 번 다시
 
 
 def _download_error(e: BrokerError) -> str:
     if e.status == 403:  # 조사자 토큰: download_list는 관리자만
         return DOWNLOAD_ADMIN_ONLY
-    return {'auth': AUTH_DETAIL, 'offline': SETUP_OFFLINE, 'update': UPDATE_REQUIRED_DETAIL}.get(e.kind, RETRY_LATER)
+    return _why(e)
+
+
+def _why(e: BrokerError) -> str:
+    """12-17 점검: 서버 오류 → 사람이 할 일(서버 코드가 있으면 덧붙임 — 관리자가 원인을 바로 안다)."""
+    text = {'auth': AUTH_DETAIL, 'offline': SETUP_OFFLINE, 'update': UPDATE_REQUIRED_DETAIL}.get(e.kind, RETRY_LATER)
+    return f'{text} ({e.reason})' if getattr(e, 'reason', None) else text
 
 
 class Controller:
@@ -436,6 +451,9 @@ class Controller:
         self.etc_busy = False  # 136차 [ETC 내려받기]
         self.n1_busy, self.n1_note = False, None  # 12-09 [N1 업로드]
         self.pc_busy = False  # 12-16 텔레그램 PC로 받기(한 번에 하나)
+        self._pc_fails, self.pc_note = 0, None  # 12-17 점검: 잇달아 못 물은 수 · 화면 한 줄
+        self._reported: dict[str, float] = {}  # 12-17 점검: error_report 마지막으로 보낸 때(monotonic) — 같은 자리는 30분에 한 번
+        self.crash_note: str | None = None  # 12-17 점검: crashed 행에 보일 이유(로컬 파일 오류·이어올리기 멈춤)
         self.ci_busy = False  # 176차 [통제정보 다운받기] — 안내는 etc_note 한 줄을 같이 쓴다
         self._ci_last: str | None = self.cfg.get('ci_last')  # 176차: 내 도시 가장 최근 통제정보 날 'MM-DD'(180차: config에서 먼저)
         self._ci_got: str | None = None  # 180차: 이 프로세스가 마지막으로 받은 통제정보 날 'YYYY-MM-DD'(아침 자동 받기 확인)
@@ -585,6 +603,19 @@ class Controller:
         return None, None
 
     def _fetch_notice(self, token: str) -> None:
+        """12-17 점검: 무엇이 나도(설정 저장 실패 등) _notice_busy·refreshing을 풀어 둔다 — 예전엔 스레드가 죽으면 공지·[새로고침]이 영영 멈춤."""
+        try:
+            self._fetch_notice_work(token)
+        except Exception as e:  # noqa: BLE001 — 덤 기능: 타입만(S7)
+            logging.getLogger(LOGGER_NAME).error('공지 확인 실패: %s', type(e).__name__)
+        finally:
+            with self._mu:
+                if self._notice_busy:  # 일이 중간에 끊겼다 — 다음 간격에 다시
+                    self._notice_busy, self._notice_at = False, time.monotonic()
+                if self.refreshing:
+                    self.refreshing, self.refreshed = False, datetime.datetime.now().strftime('%H:%M:%S')
+
+    def _fetch_notice_work(self, token: str) -> None:
         try:
             got = self.broker_factory(token).notice_latest()
         except Exception as e:  # noqa: BLE001 — 덤 기능: 어떤 실패도 업로드를 막지 않는다(옛 중개 함수 400·오프라인). 타입만(S7)
@@ -626,7 +657,7 @@ class Controller:
             if mark and mark != self.cfg.get('etc_mark'):
                 self._etc_pending = self._etc_pending or (bool(self.cfg.get('etc_mark')) and mark[:10].replace('-', '') == self.today())
                 self.cfg['etc_mark'] = mark
-                save(self.sd, self.cfg)
+                self._save_quiet()
             self._notice = got if isinstance(got, dict) or got is None else self._notice
             self._iwz = iwz if isinstance(iwz, dict) or iwz is None else self._iwz
             self._notice_at = time.monotonic()
@@ -639,7 +670,7 @@ class Controller:
         """_mu 안. 180차: 최종 날짜가 바뀌었으면 config에 — 다음에 켤 때 서버를 기다리지 않고 바로 보인다."""
         if (self.cfg.get('etc_last'), self.cfg.get('ci_last')) != (self._etc_last, self._ci_last):
             self.cfg['etc_last'], self.cfg['ci_last'] = self._etc_last, self._ci_last
-            save(self.sd, self.cfg)
+            self._save_quiet()  # 12-17 점검: 덤 기록 — 못 써도 받기·공지는 성공으로
 
     def refresh_dates(self) -> None:
         """180차 [새로고침]: 공지·ETC·통제정보 최종 날짜를 다음 화면 조회 때 바로 다시 묻는다(10분 기다리지 않고)."""
@@ -664,6 +695,9 @@ class Controller:
             view = status_view(job, None, 'idle' if job is not None and job.state in RETRY_SECONDS else 'uploading')
         elif self.crashed and not self.busy:
             view = failed_view()
+            if self.crash_note:  # 12-17 점검: '관리자에게 연락' 대신 무엇을 하면 되는지
+                view = dataclasses.replace(view, detail=self.crash_note if '다시 시도' in self.crash_note
+                                           else f'{self.crash_note}. 그다음 [다시 시도]를 눌러 주세요.')
         else:
             view = status_view(shown, done, self.phase)
         header = shown.day if shown is not None and view.tone != 'muted' else day
@@ -685,6 +719,8 @@ class Controller:
             iso = f'{day[:4]}-{day[4:6]}-{day[6:]}'
             extra = (PAST_SENT if day >= _shift(today, -RECOMPUTE_DAYS) else PAST_SENT_OLD).format(day=iso)
             extra_tone = 'ok'
+        elif self._waiting_long(job) and not self.busy:
+            extra, extra_tone = OFFLINE_LONG, 'err'
         elif self.still_waiting and view.tone == 'wait' and not foreign and not self.busy:
             extra, extra_tone = STILL_WAITING, 'wait'
         elif view.tone == 'muted':
@@ -723,7 +759,8 @@ class Controller:
                 'refreshing': self.refreshing, 'refreshed': self.refreshed,
                 'n1_shown': bool(self.cfg.get('download_root')), 'n1_busy': self.n1_busy, 'n1_note': self.n1_note,
                 'close_day_shown': bool(self.cfg.get('download_root')) and self.auto_off != today,
-                'auto_note': None if self.auto_note == CLOSE_DAY_WAIT and self.closed_day != today else self.auto_note,
+                'auto_note': (None if self.auto_note == CLOSE_DAY_WAIT and self.closed_day != today else self.auto_note)
+                or self.pc_note,  # 12-17 점검: 텔레그램 요청을 잇달아 못 물음
                 'needs_setup': not self.cfg.get('token'), 'day': day, 'today': today,
                 'day_min': _shift(today, -PICK_DAY_DAYS), 'update_note': self.update_note, 'updating': self.updating,
                 'notice': self._notice_view(),  # 149차
@@ -740,6 +777,22 @@ class Controller:
                 'edit_none_enabled': edit_none and edit_none_reason is None, 'edit_none_reason': edit_none_reason,
                 'files': [{'kind': k, 'label': KIND_LABELS[k], 'count': count_label(self.per_kind[k]),
                            'present': self.per_kind[k] > 0} for k in KIND_ORDER]}
+
+    WAIT_LONG = 6 * 60 * 60
+
+    def _waiting_long(self, job: Job | None) -> bool:
+        """_mu 안. 12-17 점검: 인터넷·서버 대기가 WAIT_LONG을 넘었나 — 자동 다시 시도는 계속(올림 누락 0), 화면엔 할 일, 관리자에겐 한 번."""
+        since = getattr(job, 'waiting_since', None)
+        if job is None or job.state not in ('offline', 'server_wait') or not since or time.time() - since < self.WAIT_LONG:
+            return False
+        place = f'업로드 대기 {job.day}'
+        last = self._reported.get(place)
+        if last is not None and time.monotonic() - last < self.REPORT_EVERY:
+            return True
+        threading.Thread(target=self.report, args=(place, f'{job.owner or self.cfg.get("name") or "?"} {job.day} '
+                         f'조사DB가 {int((time.time() - since) // 3600)}시간째 못 올라가고 있습니다({job.state}) — 그 PC 인터넷을 확인해 주세요.',
+                         job.state), daemon=True).start()  # report가 _mu를 잡으니 뒤 스레드로(30분에 한 번)
+        return True
 
     def unfinished(self) -> bool:
         if self.busy:
@@ -880,6 +933,7 @@ class Controller:
         with self._mu:
             day = day or self._day()
             fails = int((self.cfg.get('n1_fail') or {}).get(day) or 0)
+            fails += day in (self.cfg.get('n1_started') or {})  # 12-17 점검: 끝 기록 없이 끊긴 업로드도(_n1_work가 올림)
         return oci.upload_name(day, fails) if fails else None
 
     # 12-16 N1 요청(사용자 「N1은 자동아니야 내가 요청했을 때만」): 요청은 왓츠앱·[현황] 탭 단추로만 생기고, 이 PC는
@@ -960,25 +1014,62 @@ class Controller:
             self.cfg['pc_jobs'] = bool(on)
             save(self.sd, self.cfg)
 
+    PC_POLL_WARN = 3  # 12-17 점검: 이만큼 잇달아 못 물으면 화면에 한 줄
+
     def pc_poll(self) -> bool:
+        """12-17 점검: 가져가기(claim) 전에 pc_busy를 잡는다 — 예전엔 느린 claim 동안 다음 차례가 또 가져가 두 건이 같이 돌 수 있었다.
+        잇달아 못 물으면 화면 한 줄(pc_note), 가져간 뒤 시작을 못 하면 그 요청을 서버에 실패로."""
         with self._mu:
             token = self.cfg.get('token')
             if self.cfg.get('pc_jobs') is False or self.pc_busy or not token:
                 return False
             broker = self.broker_factory(token)
             root = self.cfg.get('download_root') or DEFAULT_ROOT
-        job = broker.pc_job_claim(N1_WORKER)
-        if not job:
-            return False
-        with self._mu:
             self.pc_busy = True
+        started = False
         try:
-            threading.Thread(target=self._pc_work, args=(broker, job, root), daemon=True).start()
-        except BaseException:
+            try:
+                job = broker.pc_job_claim(N1_WORKER)
+            except Exception as e:  # noqa: BLE001 — 다음 차례에 다시. 이유는 로그와(잇달아면) 화면에
+                with self._mu:
+                    self._pc_fails += 1
+                    why = f'{e.kind} {e.status or ""}'.strip() if isinstance(e, BrokerError) else type(e).__name__
+                    logging.getLogger(LOGGER_NAME).info('텔레그램 요청 못 물음(%d번째): %s', self._pc_fails, why)
+                    if self._pc_fails >= self.PC_POLL_WARN:
+                        self.pc_note = (f'텔레그램 요청 못 받음: {_download_error(e) if isinstance(e, BrokerError) else RETRY_LATER}'
+                                        f' ({why}) — 계속 다시 확인합니다')
+                return False
             with self._mu:
-                self.pc_busy = False
-            raise
-        return True
+                self._pc_fails, self.pc_note = 0, None
+            if not job:
+                return False
+            try:
+                threading.Thread(target=self._pc_work, args=(broker, job, root), daemon=True).start()
+                started = True
+            except RuntimeError:  # 스레드를 못 띄움: 가져간 요청이 '받는 중'으로 남지 않게
+                self._pc_finish(broker, job['id'], 'failed', error='업로더가 일을 시작하지 못했습니다 — 업로더를 껐다 켠 뒤 다시 요청하세요')
+            return True
+        finally:
+            if not started:
+                with self._mu:
+                    self.pc_busy = False
+
+    def _pc_finish(self, broker, jid, status: str, **kw) -> bool:
+        """12-17 점검: 끝 알림은 몇 번 다시(N1Log.finish처럼) — 예전엔 'done' 알림 한 번 실패로 성공한 일이 실패로 보고됐다."""
+        for i in range(4):
+            try:
+                broker.pc_job_update(jid, status, **kw)
+                return True
+            except Exception as e:  # noqa: BLE001
+                logging.getLogger(LOGGER_NAME).warning('텔레그램 결과 보내기 실패(%d): %s %s', i + 1, type(e).__name__,
+                                                       getattr(e, 'status', ''))
+                if i < 3:
+                    time.sleep(self.PC_FINISH_WAIT)
+        self.report('텔레그램 요청 결과 보내기', f'텔레그램 요청 {jid}번은 이 PC에서 {"끝났" if status == "done" else "실패했"}지만 결과를 서버에'
+                    ' 못 보냈습니다 — 텔레그램에는 잠시 뒤 실패로 보일 수 있습니다. 그 PC 업로더 화면·받는 곳을 확인하세요.', 'pc_job_update')
+        return False
+
+    PC_FINISH_WAIT = 3
 
     def _pc_work(self, broker, job: dict, root: str) -> None:
         stop = threading.Event()
@@ -989,30 +1080,30 @@ class Controller:
                     broker.pc_job_update(job['id'], 'running')
                 except Exception:  # noqa: BLE001
                     pass
-        threading.Thread(target=beats, daemon=True).start()
         try:
+            threading.Thread(target=beats, daemon=True).start()
             if job.get('kind') == 'upload':
                 result = self._pc_upload(job)
             else:
                 result, why = self._pc_romio(broker, job)
                 if result is None:
                     result = _pc_fetch(broker, job, root) + (f' — {why}' if why else '')
-            stop.set()
-            broker.pc_job_update(job['id'], 'done', result=result)
-            logging.getLogger(LOGGER_NAME).info('텔레그램 받기 %s번 끝: %s', job['id'], job.get('kind'))
         except Exception as e:  # noqa: BLE001 — 이유를 서버(→ 텔레그램)로. 경로·토큰이 섞일 수 있어 가린다
             stop.set()
             from ci.redact import redact
             # 12-16: 'BrokerError'만으로는 원인을 몰랐다(SHP 1번) — 서버 답의 종류·상태를 같이
             reason = (e.args[0] if isinstance(e, UserError) and e.args
-                      else f'받기 실패(서버 {e.kind} {e.status or ""}) — {_download_error(e)}' if isinstance(e, BrokerError)
+                      else f'받기 실패(서버 {e.kind} {e.status or ""}{" " + e.reason if e.reason else ""}) — {_download_error(e)}'
+                      if isinstance(e, BrokerError)
+                      else f'받기 실패 — {os_cause(e)}' if isinstance(e, OSError)
                       else f'받기 실패({type(e).__name__})')
-            logging.getLogger(LOGGER_NAME).warning('텔레그램 받기 %s번 실패: %s %s %s', job['id'], type(e).__name__,
-                                                   getattr(e, 'kind', ''), getattr(e, 'status', ''))
-            try:
-                broker.pc_job_update(job['id'], 'failed', error=redact(str(reason))[:500])
-            except Exception:  # noqa: BLE001
-                pass
+            logging.getLogger(LOGGER_NAME).warning('텔레그램 받기 %s번 실패: %s %s %s %s', job.get('id'), type(e).__name__,
+                                                   getattr(e, 'kind', ''), getattr(e, 'status', ''), getattr(e, 'errno', ''))
+            self._pc_finish(broker, job.get('id'), 'failed', error=redact(str(reason))[:500])
+        else:
+            stop.set()
+            logging.getLogger(LOGGER_NAME).info('텔레그램 받기 %s번 끝: %s', job.get('id'), job.get('kind'))
+            self._pc_finish(broker, job['id'], 'done', result=result)  # 일은 됐다 — 알림을 못 보내도 실패로 바꾸지 않는다
         finally:
             stop.set()
             with self._mu:
@@ -1025,6 +1116,11 @@ class Controller:
         kind = job.get('kind')
         if kind not in ('etc', 'control') or job.get('folder'):
             return None, None
+        # 12-17 점검: 요청 값은 busy를 잡기 전에 — 예전엔 잡은 뒤 job['day'].replace가 터지면 etc_busy가 영영 True(버튼·자동 받기 멈춤)
+        day = str(job['day'])
+        ymd = day.replace('-', '')
+        if not _valid_day(ymd):
+            raise UserError(f'날짜가 이상합니다: {day}')
         with self._mu:
             romio = self.romio or self.cfg.get('romio')
             if not romio or not os.path.isdir(romio):
@@ -1040,9 +1136,9 @@ class Controller:
                     raise UserError(CI_GET_BUSY)
                 self.ci_busy, self.etc_note = True, None
         if kind == 'etc':
-            ok = self._etc_get_work(broker, romio, job['day'].replace('-', ''))
+            ok = self._etc_get_work(broker, romio, ymd)
         else:
-            ok = self._ci_get_work(broker, romio, job['day'])
+            ok = self._ci_get_work(broker, romio, day)
         with self._mu:
             note = self.etc_note
         if ok:
@@ -1113,7 +1209,16 @@ class Controller:
             while not stop.wait(N1Log.HEARTBEAT):
                 live.beat()
         threading.Thread(target=beats, args=(), daemon=True).start()
+        sent = True  # 끝 알림을 서버에 보냈나
         try:
+            with self._mu:  # 12-17 점검: 지난번 iWizard 업로드 중 PC가 꺼졌다(표시가 남음) — 끊긴 업로드로 보고 _R{n}을 올린다
+                started = dict(self.cfg.get('n1_started') or {})
+                if started.pop(day, None) is not None:
+                    fails = dict(self.cfg.get('n1_fail') or {})
+                    fails[day] = int(fails.get(day) or 0) + 1
+                    self.cfg['n1_fail'], self.cfg['n1_started'] = fails, started
+                    self._save_quiet()
+                    logging.getLogger(LOGGER_NAME).warning('N1 %s: 지난 업로드가 끝 기록 없이 끊김 → 실패 %d', day, fails[day])
             folder = oci.n1_dir(root, day)
             if not folder.is_dir():
                 step('공사정보 받는 중')
@@ -1139,9 +1244,12 @@ class Controller:
                 exe = str(DEFAULT_EXE)
             step(f'업로드명 {name}')
             live.start_wizard()  # 12-16 그새 [취소]됐으면 여기서 멈춘다(iWizard 안 켬)
+            with self._mu:  # 12-17 점검: 켜기 직전 표시 — 끝(성공·실패)에 지운다. 남아 있으면 다음 번이 _R을 올린다
+                self.cfg['n1_started'] = {**(self.cfg.get('n1_started') or {}), day: request_id or 0}
+                self._save_quiet()
             oci.n1_upload(exe, par, folder, name, log=step, on_log=live.wizard)
             stop.set()
-            live.finish('done', name=name)  # 리뷰: 기록 먼저(설정 저장이 실패해도 업로드는 끝난 것)
+            sent = live.finish('done', name=name)  # 리뷰: 기록 먼저(설정 저장이 실패해도 업로드는 끝난 것)
             with self._mu:
                 left = {k: v for k, v in (self.cfg.get('n1_fail') or {}).items() if k != day}
                 self.cfg['n1_fail'] = left
@@ -1159,7 +1267,7 @@ class Controller:
             partial = isinstance(e, oci.UploadFailed) and e.partial
             reason = e.args[0] if isinstance(e, UserError) and e.args else str(e)[:200] or type(e).__name__
             live.step(f'실패: {reason}')
-            live.finish('failed', error=reason, partial=partial)
+            sent = live.finish('failed', error=reason, partial=partial)
             with self._mu:
                 if partial:
                     fails = dict(self.cfg.get('n1_fail') or {})
@@ -1170,14 +1278,51 @@ class Controller:
         finally:
             stop.set()
             with self._mu:
+                started = dict(self.cfg.get('n1_started') or {})
+                if started.pop(day, None) is not None:
+                    self.cfg['n1_started'] = started
+                    self._save_quiet()
+                if not sent:  # 12-17 점검: 끝 기록을 못 보냄 — 웹 N1 기록이 '진행 중'으로 남다 10분 뒤 실패로 보인다
+                    self.n1_note = (self.n1_note or '') + N1_NOT_SENT
                 self.n1_busy = False
+            if not sent:
+                self.report('N1 업로드 결과 보내기', f'{day} N1 업로드 결과를 서버에 못 보냈습니다. 웹 N1 기록이 실패로 보여도 '
+                            '그 PC 업로더 화면의 결과가 맞습니다 — 받는 곳 N1_Road_control\\logs 기록 파일을 확인하세요.', 'n1_update')
 
     def _save_quiet(self) -> None:
         """_mu 안에서 — 설정 저장 실패가 N1 결과 기록을 막지 않게."""
         try:
             save(self.sd, self.cfg)
         except OSError as e:
-            logging.getLogger(LOGGER_NAME).warning('설정 저장 실패: %s', type(e).__name__)
+            logging.getLogger(LOGGER_NAME).warning('설정 저장 실패: %s errno=%s', type(e).__name__, e.errno)
+
+    REPORT_EVERY = 30 * 60
+
+    def _report_os(self, place: str, e: OSError) -> None:
+        """잠김(ROMIO가 쥠)·디스크 꽉 참만 관리자에게 — 사람이 손써야 풀린다."""
+        if isinstance(e, PermissionError) or e.errno == errno.ENOSPC or getattr(e, 'winerror', None) in (32, 33, 39, 112):
+            self.report(place, f'{place} 못 함 ({N1_WORKER}): {os_cause(e)}', f'{type(e).__name__} errno={e.errno}')
+
+    def report(self, place: str, message: str, detail: str = '') -> None:
+        """12-17 점검: 관리자에게 오류 알림(서버 error_report) — 뒤 스레드, 어떤 실패도 올리지 않는다. 같은 place는 30분에 한 번."""
+        try:
+            with self._mu:
+                token = self.cfg.get('token')
+                now = time.monotonic()
+                last = self._reported.get(place)
+                if not token or (last is not None and now - last < self.REPORT_EVERY):
+                    return
+                self._reported[place] = now
+            broker = self.broker_factory(token)
+
+            def send():
+                try:
+                    broker.error_report(place, message, detail, socket.gethostname())
+                except Exception as e:  # noqa: BLE001 — 알림은 덤(옛 서버 400·오프라인)
+                    logging.getLogger(LOGGER_NAME).info('오류 알림 못 보냄: %s', type(e).__name__)
+            threading.Thread(target=send, daemon=True).start()
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger(LOGGER_NAME).info('오류 알림 준비 실패: %s', type(e).__name__)
 
     def make_backup_folder(self, root: str) -> str:
         """12-09(사용자 「영상 백업 폴더 … 설정한 경로 아래에 날짜_조사자이름」): 백업 경로 아래 {고른 날 YYYYMMDD}_{이름} 폴더를
@@ -1343,7 +1488,7 @@ class Controller:
         fp = _etc_fp(romio)
         if fp:
             self.cfg['etc_safe_fp'] = ([x for x in self.cfg.get('etc_safe_fp') or [] if x != fp] + [fp])[-3:]
-            save(self.sd, self.cfg)
+            self._save_quiet()  # 12-17 점검: 못 써도 받기·업로드는 그대로(다음 자동 받기만 보수적으로 멈춤)
 
     def close_day(self) -> None:
         """128차 [오늘 마감](관리자 PC): 그날을 마감으로 기억하고 다시 병합을 요청한다 — 끝나면 auto_tick이 받는다."""
@@ -1424,10 +1569,20 @@ class Controller:
             note, last, ok = CI_GET_DONE.format(day=day[5:], n=len(names), old=old, path=dest), day[5:], True
             with self._mu:
                 self._ci_got = day
-        except PermissionError:
+        except PermissionError as e:
+            logging.getLogger(LOGGER_NAME).warning('통제정보 덮어쓰기 잠김: errno=%s', e.errno)
             note = CI_GET_LOCKED.format(path=dest)
-        except BrokerError:
-            pass  # note = CI_GET_FAILED
+            self._report_os('통제정보 받기', e)
+        except BrokerError as e:  # 12-17 점검: 이유를 로그에, 인터넷 문제가 아니면 화면에도
+            logging.getLogger(LOGGER_NAME).warning('통제정보 받기 서버 실패: %s', e)
+            if e.kind != 'offline':
+                note = f'통제정보를 받지 못했습니다. {_why(e)}'
+        except ConnectionError:  # 빈 조각(fetch_zip) — 인터넷 문제, note = CI_GET_FAILED
+            logging.getLogger(LOGGER_NAME).warning('통제정보 받기 끊김')
+        except OSError as e:
+            logging.getLogger(LOGGER_NAME).error('통제정보 받기 실패: %s errno=%s', type(e).__name__, e.errno)
+            note = f'통제정보를 받지 못했습니다. {os_cause(e)}'
+            self._report_os('통제정보 받기', e)
         except Exception as e:  # 타입만(경로·토큰이 메시지에 있을 수 있음). 깨진 zip·연결 끊김 포함
             logging.getLogger(LOGGER_NAME).error('통제정보 받기 실패: %s', type(e).__name__)
         finally:
@@ -1536,7 +1691,7 @@ class Controller:
                         VDB_OFFLINE if job.state == 'offline' else VDB_AUTH if job.state == 'auth' else VDB_FAIL)
                 except Exception as e:  # noqa: BLE001 — 한 폴더가 실패해도 다음 폴더는 올린다. 타입만 남긴다(경로가 메시지에 있을 수 있음)
                     logging.getLogger(LOGGER_NAME).error('영상조사DB 올리기 실패: %s', type(e).__name__)
-                    note = VDB_FAIL
+                    note = e.args[0] if isinstance(e, UserError) and e.args else VDB_FAIL  # 12-17 점검: 못 읽은 파일·할 일
                 with self._mu:
                     self.vdb_status[path] = note
                 if note == VDB_AUTH:
@@ -1565,22 +1720,38 @@ class Controller:
             shutil.rmtree(tmp, ignore_errors=True)  # 지난번에 끊긴 찌꺼기
             os.makedirs(tmp)
             r = download_day(listing, tmp, drive_fetch, relist, lambda *_: None)
-            if r['got']:
-                try:  # 12-09: 손으로든 자동으로든 덮어쓰기 전에 늘 백업 — 못 남기면 덮어쓰지 않는다
-                    _backup_etc(full)
-                except OSError:
-                    note = ETC_BACKUP_FAILED.format(path=full)
-                    return False
-                os.replace(os.path.join(tmp, 'etc.db'), full)
-                note, ok = ETC_GET_DONE.format(day=f'{day[4:6]}-{day[6:]}', path=full), True
+            if not r['got']:  # 12-17 점검: 예전엔 이유 없이 '인터넷 확인' — 디스크 꽉 참·잠김이면 그대로 알린다
+                logging.getLogger(LOGGER_NAME).warning('ETC 받기 파일 실패: %s', r.get('cause'))
+                note = f'ETC를 받지 못했습니다. {_dl_cause(r)}' if r.get('cause') else ETC_GET_FAILED
+                if isinstance(r.get('os_error'), OSError):
+                    self._report_os('ETC 받기', r['os_error'])
+                return False
+            try:  # 12-09: 손으로든 자동으로든 덮어쓰기 전에 늘 백업 — 못 남기면 덮어쓰지 않는다
+                _backup_etc(full)
+            except OSError as e:
+                logging.getLogger(LOGGER_NAME).warning('ETC 백업 실패: %s errno=%s', type(e).__name__, e.errno)
+                note = ETC_BACKUP_FAILED.format(path=full)
+                return False
+            os.replace(os.path.join(tmp, 'etc.db'), full)
+            note, ok = ETC_GET_DONE.format(day=f'{day[4:6]}-{day[6:]}', path=full), True
+            try:  # 12-17 점검: 바꿔 끼운 뒤 기록은 덤 — 실패해도 받기는 성공으로(예전엔 설정 저장 오류가 '잠김'으로 보임)
                 with self._mu:
                     self._etc_got, self._etc_last = today, f'{day[4:6]}-{day[6:]}'
                     self._keep_last()
                     self._remember_etc_safe(romio)
-        except PermissionError:
+            except Exception as e:  # noqa: BLE001
+                logging.getLogger(LOGGER_NAME).warning('ETC 받은 뒤 기록 실패: %s', type(e).__name__)
+        except PermissionError as e:
+            logging.getLogger(LOGGER_NAME).warning('ETC 덮어쓰기 잠김: errno=%s', e.errno)
             note = ETC_GET_LOCKED.format(path=full)
-        except BrokerError:
-            pass  # note = ETC_GET_FAILED
+            self._report_os('ETC 받기', e)
+        except BrokerError as e:
+            logging.getLogger(LOGGER_NAME).warning('ETC 받기 서버 실패: %s', e)
+            note = ETC_GET_FAILED if e.kind == 'offline' else f'ETC를 받지 못했습니다. {_why(e)}'
+        except OSError as e:
+            logging.getLogger(LOGGER_NAME).error('ETC 받기 실패: %s errno=%s', type(e).__name__, e.errno)
+            note = f'ETC를 받지 못했습니다. {os_cause(e)}'
+            self._report_os('ETC 받기', e)
         except Exception as e:  # 타입만(경로·토큰이 메시지에 있을 수 있음)
             logging.getLogger(LOGGER_NAME).error('ETC 받기 실패: %s', type(e).__name__)
         finally:
@@ -1834,6 +2005,13 @@ class Controller:
                     if final.get('message') == DOWNLOAD_ADMIN_ONLY:
                         self.auto_off = day
 
+    def resume_crashed(self) -> None:
+        """12-17 점검: 이어올리기(--resume 스레드)가 예기치 않게 끝남 — 화면에 [다시 시도] 행, 관리자에게 한 번."""
+        with self._mu:
+            if not self.busy:
+                self.crashed, self.crash_note = True, RESUME_CRASHED
+        self.report('이어올리기', f'{N1_WORKER} 업로더의 이어올리기가 예기치 않게 멈췄습니다 — 그 PC에서 [다시 시도]를 눌러야 합니다.', 'resume')
+
     def close(self) -> None:
         """자동 다시 시도 타이머를 멈추고 다시 걸지 않는다(돌고 있는 작업은 끝까지 둔다)."""
         with self._mu:
@@ -2006,6 +2184,7 @@ class Controller:
               on_run: Callable[[Job], None], can_stage: bool, owner: str | None = None,
               owner_broker: Callable[[Job], Broker | None] | None = None) -> None:
         crashed = link_missing = False
+        crash_note = None
         try:
             with job_lock(self.sd) as mine:
                 if mine:  # 아니면 --resume이 돌리는 중: 화면은 끝난 뒤 그쪽 진행을 보여 준다
@@ -2018,9 +2197,15 @@ class Controller:
                         self._mark_unskipped(day, broker)
         except LinkMissing:  # 오늘 것은 하나도 안 올림(앞 날 job은 이미 끝남) — 실패가 아니라 안내
             link_missing = True
+        except UserError as e:  # 12-17 점검: 올릴 파일을 못 읽음(잠김·지워짐·디스크) — 어느 파일·할 일을 실패 행에, 관리자에게도
+            logging.getLogger(LOGGER_NAME).error('작업 실패(로컬 파일)')
+            crashed, crash_note = True, e.args[0]
+            self.report('조사DB 올리기', f'{owner or "?"} {day} 업로드가 멈췄습니다: {e.args[0]}', 'local_file')
         except Exception as e:  # 예: 사본 만들다 OSError. 타입만 남긴다(경로·URL이 메시지에 있을 수 있음, S7/S8)
-            logging.getLogger(LOGGER_NAME).error('작업 실패: %s', type(e).__name__)
+            logging.getLogger(LOGGER_NAME).error('작업 실패: %s errno=%s', type(e).__name__, getattr(e, 'errno', ''))
             crashed = True
+            if isinstance(e, OSError):
+                crash_note = os_cause(e)
         finally:
             with self._mu:
                 try:  # 화면을 아무도 안 보고 있어도 대기 job은 다시 시도한다
@@ -2032,6 +2217,7 @@ class Controller:
                 self._last_try = time.monotonic()
                 self.still_waiting = self._manual_retry and job is not None and job.state in RETRY_SECONDS
                 self.busy, self.phase, self.live_job, self.crashed = False, 'idle', None, crashed
+                self.crash_note = crash_note
                 self.link_missing = link_missing
                 done = last_done(self.sd, day, owner, self.cfg.get('legacy_name')) if not crashed and not link_missing and job is None else None
                 if day < self.today() and done is not None and not done['skipped']:

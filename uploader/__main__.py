@@ -25,7 +25,8 @@ from uploader.broker import Broker
 from uploader.config import load
 from uploader.job import DAY_RE
 from uploader.logsetup import LOGGER_NAME, setup_logging
-from uploader.messages import CONFIG_BAD, CONFIG_EMPTY, PORT_TAKEN, WINDOW_FAILED, WINDOW_TITLE
+from uploader.messages import (CONFIG_BAD, CONFIG_EMPTY, CONFIG_RESET, OTHER_SESSION, PORT_TAKEN, START_FAILED, WINDOW_FAILED,
+                               WINDOW_TITLE)
 from uploader.paths import state_dir
 from uploader.resume import resolve_broker_url, resume_loop
 from uploader.store import load_job
@@ -122,17 +123,22 @@ def _serve(server) -> None:
     t.join()
 
 
-def _resume(url: str, dev: bool, sd: str, sleep=time.sleep) -> None:
+def _resume(url: str, dev: bool, sd: str, sleep=time.sleep, on_crash=lambda: None) -> None:
     """재부팅 뒤 남은 job 이어올리기. 토큰이 없으면(첫 로그인 전) 할 일 없음: 그 뒤 업로드는 화면이 돌린다.
-    110차: job 주인의 토큰으로만(옛 job = 지금 고른 사람). 주인 토큰이 없으면 이어 올리지 않는다 — 화면이 그 사람 로그인을 받는다."""
+    110차: job 주인의 토큰으로만(옛 job = 지금 고른 사람). 주인 토큰이 없으면 이어 올리지 않는다 — 화면이 그 사람 로그인을 받는다.
+    12-17 점검: 예기치 않게 끝나면 on_crash() — 화면이 '업로드가 예기치 않게 멈췄습니다 — [다시 시도]'(예전엔 말없이 영영 멈춤)."""
     try:
         cfg, job = load(sd), load_job(sd)
         owner = (job.owner if job is not None else None) or cfg.get('name')
         token = cfg.get('token') if owner == cfg.get('name') else (cfg.get('accounts') or {}).get(owner)
-        if token:
-            resume_loop(Broker(url, token, dev), sd, sleep=sleep)
+        if token and resume_loop(Broker(url, token, dev), sd, sleep=sleep) == 'crashed':
+            on_crash()
     except Exception as e:  # 스레드에서 새면 아무도 못 본다. 타입만 남긴다(경로·URL, S7/S8)
-        logging.getLogger(LOGGER_NAME).error('이어올리기 실패: %s', type(e).__name__)
+        logging.getLogger(LOGGER_NAME).error('이어올리기 실패: %s errno=%s', type(e).__name__, getattr(e, 'errno', ''))
+        try:
+            on_crash()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _already_running(args: argparse.Namespace) -> int:
@@ -141,9 +147,28 @@ def _already_running(args: argparse.Namespace) -> int:
     if ping(PORT) == 'ours':
         if not args.resume:
             _ask_show(PORT)
+            if not _window_appears():  # 12-17 점검: 다른 Windows 사용자(세션)의 업로더 — 이 화면엔 아무것도 안 뜬다
+                _message_box(OTHER_SESSION)
         return 0
     _message_box(PORT_TAKEN)
     return 1
+
+
+SHOW_WAIT = 5  # 초
+
+
+def _window_appears() -> bool:
+    """이 Windows 세션에 업로더 창(제목 WINDOW_TITLE)이 SHOW_WAIT초 안에 있나. FindWindow는 자기 세션 창만 본다."""
+    deadline = _clock() + SHOW_WAIT
+    while True:
+        try:
+            if ctypes.windll.user32.FindWindowW(None, WINDOW_TITLE):
+                return True
+        except (AttributeError, OSError):
+            return True  # 못 보면 알리지 않는다(예전과 같음)
+        if _clock() >= deadline:
+            return False
+        _sleep(0.5)
 
 
 _sleep, _clock = time.sleep, time.monotonic  # 테스트가 바꾼다
@@ -196,8 +221,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # 날짜는 부를 때마다 센다: 이 프로세스는 며칠씩 떠 있다
-    controller = Controller(sd, lambda token: Broker(url, token, dev),
-                            lambda: args.day or datetime.date.today().strftime('%Y%m%d'))
+    try:
+        controller = Controller(sd, lambda token: Broker(url, token, dev),
+                                lambda: args.day or datetime.date.today().strftime('%Y%m%d'))
+    except Exception as e:  # noqa: BLE001 — 12-17 점검: 예전엔 아무 창 없이 끝(사람은 업로더가 안 켜진 줄도 모름)
+        setup_logging(sd)
+        logging.getLogger(LOGGER_NAME).error('시작 실패: %s errno=%s', type(e).__name__, getattr(e, 'errno', ''))
+        _message_box(START_FAILED)
+        return 1
+    if controller.cfg.pop('_reset', False):  # 설정 파일이 깨져 비웠다 — 다시 로그인·폴더 설정이 필요하다고 알린다(막지 않게 뒤 스레드)
+        threading.Thread(target=_message_box, args=(CONFIG_RESET,), daemon=True).start()
     running = sys.executable if getattr(sys, 'frozen', False) else None  # 개발 중(venv python)엔 바꾸지 않는다
     restart = threading.Event()
     live: dict = {}
@@ -226,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             logging.getLogger(LOGGER_NAME).error('시작 정리 실패: %s', type(e).__name__)
             updater.exe = controller.exe = running
         threading.Thread(target=cleanup_until_done, args=(updater.exe, running, uploader.VERSION), daemon=True).start()
-    threading.Thread(target=_resume, args=(url, dev, sd, controller.resume_sleep), daemon=True).start()
+    threading.Thread(target=_resume, args=(url, dev, sd, controller.resume_sleep, controller.resume_crashed), daemon=True).start()
     controller.start_auto()  # 128차 관리자 PC 자동 받기(받는 폴더가 있을 때만 묻는다)
     global _WINDOW
     window = _WINDOW = live['window'] = _make_window(controller, updater.poke)

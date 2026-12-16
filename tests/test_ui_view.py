@@ -7,7 +7,7 @@ import pytest
 from uploader import config
 from uploader.broker import Broker
 from uploader.errors import BrokerError
-from uploader.messages import PAGE_TEXT as T
+from uploader.messages import AUTH_DETAIL, BUSY_DEFAULT, PAGE_TEXT as T
 from uploader.ui import view as V
 from uploader.webui import controller as ctl
 from uploader.webui.controller import Busy, Controller, UserError
@@ -63,11 +63,18 @@ def test_days():
 
 def test_error_text_mapping(caplog):
     assert V.error_text(PickBusy(), T) is None
-    assert V.error_text(Busy(), T) is None and V.error_text(Busy('x'), T) == 'x'
+    assert V.error_text(Busy(), T) == BUSY_DEFAULT and V.error_text(Busy('x'), T) == 'x'  # 12-17 점검: 문구 없는 Busy도 알림
     assert V.error_text(UserError('문구'), T) == '문구'
     assert V.error_text(ValueError(r'D:\secret'), T) == T['retry_later']  # 그 밖의 ValueError 글자는 안 보인다
-    assert V.error_text(BrokerError('bad', 429), T) == T['login_locked']
-    assert V.error_text(BrokerError('auth', 401), T) == T['login_bad_pin']
+    assert 'ValueError' in caplog.text  # 12-17 점검: 남긴다(타입만)
+    login_e = BrokerError('bad', 429)
+    login_e.login = True
+    assert V.error_text(login_e, T) == T['login_locked']
+    assert V.error_text(BrokerError('bad', 429), T) == T['retry_later']  # 로그인이 아닌 429는 '잠김'이 아니다
+    login_e = BrokerError('auth', 401)
+    login_e.login = True
+    assert V.error_text(login_e, T) == T['login_bad_pin']
+    assert V.error_text(BrokerError('auth', 401), T) == AUTH_DETAIL  # 12-17 점검: 그 밖의 401 = 토큰 만료 → 다시 로그인
     assert V.error_text(BrokerError('offline', None), T) == T['offline']
     assert V.error_text(BrokerError('bad', 409), T) == T['retry_later']
     assert V.error_text(RuntimeError(r'D:\secret'), T) == T['retry_later']

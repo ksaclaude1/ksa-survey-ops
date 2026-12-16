@@ -4,6 +4,7 @@
 화면 구조(12-09 이 PC iWizard에서 읽음): 업로드 PAR = 이름 없는 Edit 첫째, 업로드 경로 = ComboBox, 대상 폴더 = txtPath, 업로드명 = 이름 없는 Edit 마지막."""
 import logging
 import re
+import shutil
 import time
 import zipfile
 from pathlib import Path
@@ -24,18 +25,26 @@ def upload_name(dday: str, failures: int) -> str:
 def extract_n1(zip_path: Path, root: str, dday: str) -> Path:
     """공사정보 zip(N1_road_control_{날}/…geojson · …_SHP/…)을 {받는 곳}/N1_Road_control/N1_road_control_{날}/로 푼다. 폴더 밖 경로는 거절."""
     dest = Path(root) / 'N1_Road_control' / f'N1_road_control_{dday}'
-    dest.mkdir(parents=True, exist_ok=True)
-    base = dest.resolve()
-    with zipfile.ZipFile(zip_path) as z:
-        for m in z.infolist():
-            target = (dest / m.filename).resolve()
-            if base not in target.parents and target != base:
-                raise RuntimeError(f'zip 경로가 이상합니다: {m.filename}')
-        z.extractall(dest)
-    folder = n1_dir(root, dday)
-    if not folder.is_dir():
-        raise RuntimeError(f'공사정보 zip 안에 N1_road_control_{dday} 폴더가 없습니다')
-    return folder
+    # 12-17 점검: 임시 폴더에 다 푼 뒤 이름만 바꾼다 — 예전엔 풀다 끊기면 반쯤 푼 폴더를 다음 번이 그대로 믿고 올렸다
+    tmp = dest.with_name(dest.name + '.part')
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        base = tmp.resolve()
+        with zipfile.ZipFile(zip_path) as z:
+            for m in z.infolist():
+                target = (tmp / m.filename).resolve()
+                if base not in target.parents and target != base:
+                    raise RuntimeError(f'zip 경로가 이상합니다: {m.filename}')
+            z.extractall(tmp)
+        if not (tmp / f'N1_road_control_{dday}').is_dir():
+            raise RuntimeError(f'공사정보 zip 안에 N1_road_control_{dday} 폴더가 없습니다')
+        if dest.exists():  # 앞서 반쯤 푼 것(대상 폴더가 없어서 다시 받은 경우) — 새것으로 바꾼다
+            shutil.rmtree(dest)
+        tmp.rename(dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return n1_dir(root, dday)
 
 
 def _edits(window):

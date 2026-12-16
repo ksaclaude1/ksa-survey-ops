@@ -55,7 +55,8 @@ def test_edit_flag_sent_only_for_edit():
 @pytest.mark.parametrize('status,kind', [
     (401, 'auth'), (507, 'quota'), (400, 'bad'), (413, 'bad'), (429, 'bad'), (409, 'bad'), (503, 'server_wait'),
     (301, 'bad'), (302, 'bad'), (307, 'bad'),
-    (500, 'server_wait'), (404, 'offline'),
+    (500, 'server_wait'), (404, 'server_wait'),  # 12-17 점검: 404 = 잠시 뒤(예전 offline)
+    (403, 'bad'), (422, 'bad'), (418, 'bad'), (408, 'offline'),  # 12-17 점검: 다시 해도 같은 4xx는 bad
 ])
 def test_status_mapping(monkeypatch, status, kind):
     def fake_urlopen(req, timeout=None):
@@ -67,6 +68,60 @@ def test_status_mapping(monkeypatch, status, kind):
         Broker('http://127.0.0.1:1', 't', dev=True).whoami()
     assert exc.value.kind == kind
     assert exc.value.status == status
+
+
+@pytest.mark.parametrize('body,reason', [
+    (b'{"error":"upstream_busy"}', 'upstream_busy'),
+    (b'{"code":"not_admin"}', 'not_admin'),
+    (b'{"error":{"message":"x","reason":"dailyLimit"}}', 'dailyLimit'),
+    (b'{"error":"see https://x/y?token=abc"}', None),  # 주소는 버린다
+    (b'{"error":"C:\\\\Users\\\\a"}', None),  # 경로 글자(\)는 버린다
+    (b'<html>busy</html>', None),
+])
+def test_error_reason_kept_short_and_whitelisted(monkeypatch, body, reason):
+    """12-17 점검: 서버 오류 코드를 BrokerError.reason에(로그·텔레그램 글) — 503 upstream_busy는 잠시 뒤 다시(server_wait)."""
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 503, 'x', {}, io.BytesIO(body))
+    monkeypatch.setattr(errors._OPENER, 'open', fake_urlopen)
+    with pytest.raises(BrokerError) as exc:
+        Broker('http://127.0.0.1:1', 't', dev=True).whoami()
+    assert exc.value.kind == 'server_wait' and exc.value.reason == reason
+    assert (reason or '') in str(exc.value) and 'token' not in str(exc.value)
+
+
+def test_drive_rate_limit_403_waits(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 403, 'x', {}, io.BytesIO(b'{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}'))
+    monkeypatch.setattr(errors._OPENER, 'open', fake_urlopen)
+    with pytest.raises(BrokerError) as exc:
+        Broker('http://127.0.0.1:1', 't', dev=True).whoami()
+    assert exc.value.kind == 'server_wait'
+
+
+def test_login_error_marked(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 401, 'x', {}, None)
+    monkeypatch.setattr(errors._OPENER, 'open', fake_urlopen)
+    b = Broker('http://127.0.0.1:1', 't', dev=True)
+    with pytest.raises(BrokerError) as exc:
+        b.login('a', '1')
+    assert exc.value.login is True
+    with pytest.raises(BrokerError) as exc:
+        b.whoami()
+    assert not getattr(exc.value, 'login', False)
+
+
+def test_put_file_local_error_names_file(tmp_path):
+    """12-17 점검: 올릴 파일을 못 읽으면 이름·할 일(UserError) — 예전엔 이름 없는 '실패'."""
+    with pytest.raises(errors.UserError) as exc:
+        put_file('https://www.googleapis.com/upload/drive/v3/x', str(tmp_path / 'gone.gwl'), 'a' * 32)
+    assert 'gone.gwl' in exc.value.args[0] and '없어졌' in exc.value.args[0] and str(tmp_path) not in exc.value.args[0]
+
+
+def test_os_cause_disk_full():
+    import errno
+    assert '공간' in errors.os_cause(OSError(errno.ENOSPC, 'x'))
+    assert 'ROMIO' in errors.os_cause(PermissionError(13, 'x'))
 
 
 def test_connection_refused_is_offline():
