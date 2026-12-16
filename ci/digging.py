@@ -32,7 +32,10 @@ import urllib.error
 import urllib.request
 import zipfile
 
+from .supa import report
+
 log = logging.getLogger('ci.digging')
+PLACE = '통제정보'
 
 # RIPC_daily fetch_ripc.py PAR_RE와 같은 버킷 — 끝 '/'까지 전체가 맞아야 한다(SQL control_info_par_ok·control_info.ts PAR_RE와 같음).
 PAR_RE = re.compile(r'https://[A-Za-z0-9.-]+\.oci\.customer-oci\.com/p/[^/\s<>|]+/n/[^/\s<>|]+/b/prod_partner_common/o/', re.ASCII)
@@ -406,6 +409,9 @@ def run(day: str, supa, drive, workdir: str, opener=urllib.request.urlopen, if_n
                                          'p_md5': meta['md5'], 'p_total': meta['total'], 'p_kept': meta['kept'],
                                          'p_cities': rows or []})
         (log.error if status == '실패' else log.info)('%s: %s%s', day, status, f' — {error}' if error else '')
+        if status == '실패':  # 12-17 점검: 관리자 알림(오류 글은 이미 PAR를 가림)
+            report(supa, PLACE, f'{day} 통제정보 받기 실패 — 웹 [설정] [지금 받기]로 다시 받아 주세요(PAR 만료면 새 PAR 입력)',
+                   error or '')
         return {'day': day, 'status': status, 'error': error, 'total': meta['total'], 'kept': meta['kept'], 'cities': rows or []}
 
     if not par:
@@ -514,7 +520,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     supa = make_supa(env['SUPABASE_URL'], env['SUPABASE_SERVICE_KEY'])
     if a.abort:
-        print(json.dumps({'aborted': supa.rpc('control_info_abort', {'p_day': riyadh_today(), 'p_error': ABORT_ERROR})}))
+        # 12-17 점검: 자정을 넘겨 끝난 실행도 닫게 어제·오늘 둘 다(더 오래된 '대기'·'받는 중'은 서버 pg_cron 정리가)
+        today = riyadh_today()
+        days = [(dt.date.fromisoformat(today) - dt.timedelta(days=1)).isoformat(), today]
+        n = sum(int(supa.rpc('control_info_abort', {'p_day': d, 'p_error': ABORT_ERROR}) or 0) for d in days)
+        print(json.dumps({'aborted': n}))
+        if n:
+            report(supa, PLACE, '통제정보 러너가 중간에 끝났습니다 — 웹 [설정] [지금 받기]로 다시 받아 주세요', f'{n}건 실패로 닫음')
         return 0
     drive = make_drive(env['GOOGLE_CLIENT_ID'], env['GOOGLE_CLIENT_SECRET'], env['GOOGLE_REFRESH_TOKEN'])
     res = run(riyadh_today(), supa, drive, a.workdir, if_not_done=a.if_not_done)

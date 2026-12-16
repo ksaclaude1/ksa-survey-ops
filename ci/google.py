@@ -13,6 +13,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .supa import NET_ERRORS, RETRY_CODES, with_retry
+
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
 DRIVE = 'https://www.googleapis.com/drive/v3/files'
 UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
@@ -26,6 +28,10 @@ class GoogleError(RuntimeError):
         super().__init__(msg)
         self.code = code  # HTTP 상태(있으면)·구글 이유 코드 — visible()이 404·403 appNotAuthorizedToFile을 값으로 본다
         self.reason = reason
+
+    @property
+    def transient(self) -> bool:  # 12-17 점검: with_retry가 다시 할지
+        return self.code in RETRY_CODES or self.reason == 'network'
 
 
 def _reason(body: bytes) -> str:
@@ -50,13 +56,16 @@ class Google:
         if self._tok and time.time() < self._tok[1] - 60:
             return self._tok[0]
         req = urllib.request.Request(TOKEN_URL, data=urllib.parse.urlencode(self._cred).encode(), method='POST')
-        try:
-            with self._open(req, timeout=TIMEOUT) as r:
-                data = json.load(r)
-        except urllib.error.HTTPError as e:
-            raise GoogleError(f'google 토큰 {e.code} {_reason(e.read())}') from None
-        except urllib.error.URLError:
-            raise GoogleError('google 토큰 네트워크 오류') from None
+
+        def get():
+            try:
+                with self._open(req, timeout=TIMEOUT) as r:
+                    return json.load(r)
+            except urllib.error.HTTPError as e:
+                raise GoogleError(f'google 토큰 {e.code} {_reason(e.read())}', e.code) from None
+            except NET_ERRORS:
+                raise GoogleError('google 토큰 네트워크 오류', reason='network') from None
+        data = with_retry(get, 'google 토큰')  # 12-17 점검: 토큰 받기는 다시 해도 같다
         if not isinstance(data.get('access_token'), str):
             raise GoogleError('google 토큰 응답에 access_token 없음')
         self._tok = (data['access_token'], time.time() + float(data.get('expires_in', 0)))
@@ -70,15 +79,19 @@ class Google:
         except urllib.error.HTTPError as e:
             reason = _reason(e.read())
             raise GoogleError(f'{what} {method} {e.code} {reason}', e.code, reason) from None
-        except urllib.error.URLError:
-            raise GoogleError(f'{what} {method} 네트워크 오류') from None
+        except NET_ERRORS:
+            raise GoogleError(f'{what} {method} 네트워크 오류', reason='network') from None
 
     def json(self, method: str, url: str, body=None, what: str = 'drive') -> dict:
         data = json.dumps(body).encode() if body is not None else None
         hdr = {'Content-Type': 'application/json; charset=UTF-8'} if data is not None else {}
-        with self.call(method, url, data, hdr, what) as r:
-            raw = r.read()
-        return json.loads(raw) if raw else {}
+
+        def go():
+            with self.call(method, url, data, hdr, what) as r:
+                raw = r.read()
+            return json.loads(raw) if raw else {}
+        # 12-17 점검: 읽기(GET)만 잠깐 오류면 다시 — 만들기(POST)는 두 번 만들 수 있어 그대로
+        return with_retry(go, f'{what} GET') if method == 'GET' else go()
 
 
 def _esc(s: str) -> str:
@@ -170,20 +183,26 @@ class Drive:
 
     def download(self, f: dict, dest: str) -> None:
         """내려받고 Drive md5와 대조(잘린 파일을 계산에 넣지 않게)."""
-        h = hashlib.md5()
         tmp = dest + '.part'
-        with self.g.call('GET', f'{DRIVE}/{urllib.parse.quote(f["id"])}?alt=media') as r, open(tmp, 'wb') as out:
-            while chunk := r.read(1 << 20):
-                h.update(chunk)
-                out.write(chunk)
+
+        def get():  # 12-17 점검: 받다가 끊겨도 처음부터 다시(tmp를 새로 씀)
+            h = hashlib.md5()
+            with self.g.call('GET', f'{DRIVE}/{urllib.parse.quote(f["id"])}?alt=media') as r, open(tmp, 'wb') as out:
+                while chunk := r.read(1 << 20):
+                    h.update(chunk)
+                    out.write(chunk)
+            return h
+        h = with_retry(get, 'drive 내려받기')
         if f.get('md5') and h.hexdigest() != f['md5']:
             os.remove(tmp)
             raise GoogleError(f'내려받은 파일 md5가 Drive와 다름: {f["name"]}')
         os.replace(tmp, dest)
 
     def get_text(self, f: dict) -> str:
-        with self.g.call('GET', f'{DRIVE}/{urllib.parse.quote(f["id"])}?alt=media') as r:
-            return r.read().decode('utf-8', 'replace')
+        def get():
+            with self.g.call('GET', f'{DRIVE}/{urllib.parse.quote(f["id"])}?alt=media') as r:
+                return r.read().decode('utf-8', 'replace')
+        return with_retry(get, 'drive 읽기')
 
     def upload(self, parent: str, name: str, path: str) -> str | None:
         """같은 이름 파일이 있으면 내용 교체, 없으면 새로. 재개형 세션 한 번에 전부(크기 제한 없음). 파일 id(34차 — 통제정보 기록용,

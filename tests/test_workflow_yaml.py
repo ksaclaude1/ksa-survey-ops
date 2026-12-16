@@ -96,6 +96,23 @@ def test_cache_path_is_network_subfolder_only():
     assert 'path: .cache/ksa\n' not in y
 
 
+def test_compute_abort_step_12_17():
+    """12-17 점검: 503·시간 초과·취소로 끝나도 run이 'running'에 머물지 않게 — 맨 끝 실패·취소 단계가 --abort(Supabase 키만)."""
+    y = _read('.github/workflows/compute.yml')
+    abort = y[y.index('name: 실패·취소 기록'):]
+    assert 'if: failure() || cancelled()' in abort and 'args=(--abort)' in abort
+    assert 'ARG_RUN_ID: ${{ steps.args.outputs.run_id }}' in abort and '[[ "$ARG_RUN_ID" =~ ^[0-9]+$ ]]' in abort
+    assert 'SUPABASE_SERVICE_KEY' in abort and 'GOOGLE_' not in abort and 'SHEET_ID' not in abort
+    assert y.index('name: 계산 실행') < y.index('name: 실패·취소 기록')
+
+
+def test_iwizard_etc_reports_via_supabase_12_17():
+    y = _read('.github/workflows/iwizard-etc.yml')
+    assert y.count('SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}') == 2  # 합치기·실패 기록 둘 다(알림용)
+    for block in _run_blocks(y):
+        assert '${{' not in block, block
+
+
 def test_permissions_read_only():
     """리뷰 Important #3: GITHUB_TOKEN이 저장소 기본값(쓰기일 수 있음)을 물려받지 않게 명시적으로 좁힌다."""
     y = _read('.github/workflows/compute.yml')
@@ -122,7 +139,9 @@ def test_etc_merge_review_fixes():
     assert 'needs: check' in y
     # 재리뷰 n5: check는 cron에서만, Windows는 dispatch·수동이면 늘(check가 건너뛰어져도 always())
     assert "    if: github.event_name == 'schedule'\n    runs-on: ubuntu-latest" in y
-    assert "if: always() && (github.event_name != 'schedule' || needs.check.outputs.need == 'true')" in y
+    # 12-17 점검: 사전 검사가 실패해도 Windows가 조용히 건너뛰어지지 않게
+    assert ("if: always() && (github.event_name != 'schedule' || needs.check.outputs.need == 'true'"
+            " || needs.check.result == 'failure')") in y
     # m2: 설치 파일 SHA-256 고정 + Authenticode(Microsoft) 검사, 캐시 키에 해시 앞자리
     assert '04E96C9F1A1F7D251A88AECECF1DC10FF65950392787427C00814A43308003DE' in y and 'key: ace-x64-2016-04e96c9f' in y
     assert 'Get-AuthenticodeSignature' in y and 'O=Microsoft Corporation' in y
