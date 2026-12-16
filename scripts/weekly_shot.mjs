@@ -111,6 +111,9 @@ try {
   const why = String(e?.message || e).split('\n')[0].slice(0, 300);
   console.error('위클리 캡처 실패:', why);
   if (PC_JOB) await rpc('pc_job_fail', { p_job: Number(PC_JOB), p_error: `위클리 캡처 실패 — ${why}` }).catch(() => {}); // 실패 알림은 서버 트리거가
-  else await tg('sendMessage', { chat_id: Number(CHAT), text: `❌ 위클리 캡처 실패 — ${why}\n잠시 뒤 다시 /weekly 해 보세요.` }).catch(() => {});
+  else await tg('sendMessage', { chat_id: Number(CHAT), text: `❌ 위클리 캡처 실패 — ${why}\n잠시 뒤 다시 /weekly 해 보세요. 급하면 웹 대시보드 [위클리] → [캡처].` }).catch(() => {});
+  // 12-17 점검: 관리자에게도(계정·PIN 문제는 사람이 고쳐야 한다) + 워크플로 마지막 단계가 같은 알림을 또 보내지 않게 표시
+  await rpc('app_error_report', { p_source: '러너', p_who: 'weekly-shot', p_place: '위클리 캡처', p_message: `위클리 캡처 실패 — ${why}`, p_detail: '' }).catch(() => {});
+  try { (await import('node:fs')).writeFileSync('.shot_reported', '1'); } catch { /* 없으면 마지막 단계가 한 번 더 알릴 뿐 */ }
   process.exit(1);
 }

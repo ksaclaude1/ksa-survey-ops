@@ -155,7 +155,7 @@ test('if Drive fails on the 2nd startUpload, the batch errors with no urls and t
 
   await assert.rejects(
     () => batch(storage, [{ rel: 'DB/etc.db', size: 20, md5: MD5_B }, { rel: 'Log/20261102_a.gwl', size: 5, md5: MD5_A }]),
-    isHttp(500, 'internal'),
+    isHttp(503, 'upstream_busy'), // 12-17: Drive 5xx = 잠깐 뒤 다시(업로더가 다시 시도)
   );
 
   // 이미 쓴 발급 횟수·선언 크기는 남는다 — 다음 요청의 상한에 계속 잡히는 안전한 쪽.

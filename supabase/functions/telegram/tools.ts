@@ -78,7 +78,11 @@ export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? 
 
 export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Begin, now: () => Date = () => new Date()) {
   const db = makeDb(env as unknown as Env, fetchFn, log);
-  const ctxFor = (name: string): AppCtx => ({
+  // 12-17 점검: 문제 기록 + 관리자 텔레그램(절대 던지지 않는다)
+  const report = (place: string, message: string, detail: string) =>
+    db.rpc('app_error_report', { p_source: '텔레그램', p_who: '', p_place: place, p_message: message, p_detail: detail.slice(0, 500) })
+      .catch(() => log('bot', 'report_failed'));
+  const ctxFor =(name: string): AppCtx => ({
     db, name, now: now(), storage: makeDriveStorage(env as unknown as Env, fetchFn, log), env: env as unknown as Env, origin: null, fetchFn, log,
   });
 
@@ -103,7 +107,13 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
 
   async function runCommand(user: BotUser, tool: string, args: Record<string, unknown>, chat?: number): Promise<string> {
     // 12-16: 텔레그램에서 요청한 것은 진행·완료 알림을 그 방으로(20261216000600 bot_set_notify)
-    const notify = async (kind: string, id: unknown) => { if (chat != null) await db.rpc('bot_set_notify', { p_kind: kind, p_id: id, p_chat: chat }).catch(() => {}); };
+    // 12-17 점검: 알림 방을 못 정하면 "여기로 알려 드립니다"가 거짓말이 된다 — 그때는 한 줄 덧붙인다
+    let notifyLost = false;
+    const notify = async (kind: string, id: unknown) => {
+      if (chat == null) return;
+      await db.rpc('bot_set_notify', { p_kind: kind, p_id: id, p_chat: chat }).catch(() => { notifyLost = true; });
+    };
+    const lost = (s: string) => (notifyLost ? `${s}\n⚠ 진행 알림을 이 방으로 정하지 못했습니다 — 웹 대시보드 요청 목록에서 확인해 주세요.` : s);
     if (tool === 'weekly_shot') return weekly(args, chat);
     if (tool === 'pc_get') return pcGet(user, args, chat);
     if (tool === 'pc_upload') return pcGet(user, { day: args.day, kind: 'upload' }, chat); // 본인 PC만(서버도 본다)
@@ -129,7 +139,7 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
           }
           const id = await APP_ACTIONS.iwizard_request(ctx, { day, names, videos: videos ?? [] });
           await notify('iwizard', id);
-          return `iWizard 요청 ${id}번을 등록했습니다 — ${day} · ${[...names, ...(videos ?? []).map((v) => `${v}(영상)`)].join(', ')}. 회사 랩탑이 가져가 올립니다. 단계·결과는 여기로 알려 드립니다.`;
+          return lost(`iWizard 요청 ${id}번을 등록했습니다 — ${day} · ${[...names, ...(videos ?? []).map((v) => `${v}(영상)`)].join(', ')}. 회사 랩탑이 가져가 올립니다. 단계·결과는 여기로 알려 드립니다.`);
         }
         case 'n1_cancel': {
           const job = ((await N1_ACTIONS.n1_live(ctx, {})) as { job?: { id: number; status: string } | null }).job;
@@ -158,14 +168,16 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
           await notify('n1', id);
           const live = await N1_ACTIONS.n1_live(ctx, {}) as { now: string; worker_seen: string | null };
           const ago = live.worker_seen ? (Date.parse(live.now) - Date.parse(live.worker_seen)) / 1000 : Infinity;
-          return `N1 요청 ${id}번을 등록했습니다 — ${day}.` + (ago > 90
+          return lost(`N1 요청 ${id}번을 등록했습니다 — ${day}.` + (ago > 90
             ? ' ⚠ 요청 받는 업로더가 지금 응답이 없습니다(꺼져 있거나 「이 PC에서 N1 요청 받기」가 꺼짐) — 켜지면 그때 올립니다.'
-            : ' 업로더가 30초 안에 가져가 올립니다. "N1 로그"로 진행을 볼 수 있습니다. 시작·결과는 여기로 알려 드립니다.');
+            : ' 업로더가 30초 안에 가져가 올립니다. "N1 로그"로 진행을 볼 수 있습니다. 시작·결과는 여기로 알려 드립니다.'));
         }
       }
       return '모르는 명령입니다.';
     } catch (e) {
       log('bot_cmd', tool, e instanceof HttpError ? e.code : 'error');
+      // 12-17 점검: 사람 잘못(400·403·409)이 아닌 오류는 관리자에게도
+      if (!(e instanceof HttpError) || e.status >= 500) await report(`텔레그램 명령 ${tool}`, `${user.name}의 텔레그램 명령이 서버 오류로 실패했습니다 — 웹에서 같은 요청을 해 보세요.`, errText(e));
       return `실행하지 못했습니다: ${errText(e)}`;
     }
   }
@@ -207,27 +219,34 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
     }
     const target = kind === 'upload' ? user.name : typeof a.target === 'string' && a.target ? a.target : user.name;
     const folder = kind !== 'upload' && typeof a.folder === 'string' && a.folder.trim() ? a.folder.trim() : null;
-    let r: { id: number; worker_seen: string | null };
+    let r: { id: number; worker_seen: string | null } | undefined;
     try {
       r = await db.rpc('app_pc_job_request', { p_actor: user.name, p_target: target, p_kind: kind, p_day: a.day, p_folder: folder,
         p_params: kind === 'weekly' ? { city_id: a.city, tabs } : {}, p_chat: chat ?? null, p_files: kind === 'weekly' ? tabs.length : 0 });
-      if (kind === 'weekly') await dispatchGithub(env as unknown as Env, fetchFn, 'weekly_shot', { chat: chat ?? 0, city_id: a.city, day: a.day, tabs: tabs.join(','), pc_job: r.id });
+      if (kind === 'weekly') await dispatchGithub(env as unknown as Env, fetchFn, 'weekly_shot', { chat: chat ?? 0, city_id: a.city, day: a.day, tabs: tabs.join(','), pc_job: r!.id });
     } catch (e) {
       log('bot_cmd', 'pc_get', e instanceof HttpError ? e.code : 'error');
+      // 12-17 점검: 요청은 만들었는데 캡처 러너를 못 깨웠으면 그 요청을 바로 실패로(예전엔 하루 뒤 '취소됨'이 따로 왔다)
+      if (r) {
+        await db.rpc('pc_job_fail', { p_job: r.id, p_error: '위클리 캡처 러너(GitHub)를 시작하지 못했습니다' }).catch(() => {});
+        await report('텔레그램 위클리 받기', 'GitHub 러너를 시작하지 못했습니다 — GITHUB_TOKEN 만료·Actions 막힘을 확인하세요.', errText(e));
+      }
       if (e instanceof HttpError && e.code === 'bad_request' && folder) return '폴더는 D:\\보고서처럼 드라이브부터 적어 주세요.';
       if (e instanceof HttpError && kind === 'upload') return e.code === 'conflict' ? `${a.day} 조사DB 올리기가 이미 대기·진행 중입니다.` : e.code === 'bad_request' ? '올리기는 오늘부터 14일 전까지만 됩니다.' : `올리기 요청을 못 했습니다: ${errText(e)}`;
       return `받기 요청을 못 했습니다: ${errText(e)}`;
     }
+    if (!r) return '받기 요청을 못 했습니다.';
     const seen = r.worker_seen ? Date.now() - Date.parse(r.worker_seen) : Infinity;
     const what = { etc: 'ETC 병합본', control: '통제정보', shp: 'iWizard SHP', weekly: '위클리 캡처', upload: '조사DB' }[kind];
     if (kind === 'upload') {
       return `📤 ${a.day} 조사DB 올리기 → ${target} PC 요청 ${r.id}번.` + (seen < 120_000
         ? ' 업로더가 곧 올리고, 끝나면 여기로 알려 드립니다.'
-        : ' ⚠ 내 PC 업로더가 지금 꺼져 있는 것 같습니다 — 켜지면 올립니다(하루 안).');
+        : ' ⚠ 내 PC 업로더가 지금 꺼져 있는 것 같습니다 — 15분 안에 켜면 올리고, 아니면 취소됩니다(그때 알려 드립니다).');
     }
+    // 12-17: 업로더는 30초마다 묻는다 — 2분 넘게 소식 없으면 꺼진 것으로. 15분 넘게 못 가져가면 서버가 취소하고 알린다(ops_tick).
     return `📥 ${a.day} ${what} → ${target} PC(${folder ?? '받는 곳'}) 요청 ${r.id}번.` + (seen < 120_000
       ? ' 업로더가 곧 받고, 끝나면 여기로 알려 드립니다.'
-      : ' ⚠ 그 PC 업로더가 지금 꺼져 있는 것 같습니다(또는 v76 전 업로더) — 켜지면 받습니다(하루 안).');
+      : ' ⚠ 그 PC 업로더가 지금 꺼져 있는 것 같습니다 — 15분 안에 켜면 받고, 아니면 취소됩니다(그때 알려 드립니다).');
   }
 
   return { readTool, runCommand, cands, cities, pcPeople };

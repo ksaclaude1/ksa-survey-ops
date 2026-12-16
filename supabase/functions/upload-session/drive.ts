@@ -131,17 +131,33 @@ const RATE_REASONS = new Set(['userRateLimitExceeded', 'rateLimitExceeded', 'RES
 export function makeDriveStorage(env: Env, fetchFn: FetchFn, log: Logger = console.error): Storage {
   // 모든 Drive 호출의 유일한 통로. 토큰을 붙이고, 오류를 매핑한다. 구글 원문·업로드 URL·토큰은 log에 절대 넘기지 않는다 (S7,S8).
   // 52차: 요청 한도(429·403 rateLimit)는 503 drive_busy — 부른 쪽이 쉬었다 다시 할지 고른다(txt_texts). 여기선 다시 하지 않는다.
+  // 12-17 점검: 시간 상한(읽기 25초·쓰기 60초) + 읽기(GET)는 잠깐 오류(5xx·429·연결 끊김·시간 초과)면 두 번 더(0.5·1.5초 뒤).
+  // Drive 5xx·연결 끊김은 503 upstream_busy(잠깐 뒤 다시) — 예전엔 버그와 같은 500 internal이라 화면이 "서버 오류"만 보였다.
   async function api(method: string, url: string, body?: BodyInit, headers?: Record<string, string>): Promise<Response> {
-    const token = await getAccessToken(env, fetchFn, log);
-    const res = await fetchFn(url, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body });
-    if (res.ok) return res;
+    const read = method === 'GET';
+    for (let i = 0; ; i++) {
+      const token = await getAccessToken(env, fetchFn, log);
+      let res: Response;
+      try {
+        res = await fetchFn(url, { method, headers: { Authorization: `Bearer ${token}`, ...headers }, body,
+          signal: AbortSignal.timeout(read ? 25_000 : 60_000) });
+      } catch (e) {
+        log('drive', method, e instanceof Error ? e.name : 'network');
+        if (read && i < 2) { await new Promise((r) => setTimeout(r, i ? 1500 : 500)); continue; }
+        throw new HttpError(503, 'upstream_busy', 'drive');
+      }
+      if (res.ok) return res;
 
-    const text = await res.text().catch(() => '');
-    if (res.status === 403 && text.includes('storageQuotaExceeded')) throw new HttpError(507, 'quota');
-    const reason = errorReason(text);
-    log('drive', res.status, reason);
-    if (res.status === 429 || (res.status === 403 && RATE_REASONS.has(reason))) throw new HttpError(503, 'drive_busy');
-    throw new HttpError(500, 'internal');
+      const text = await res.text().catch(() => '');
+      if (res.status === 403 && text.includes('storageQuotaExceeded')) throw new HttpError(507, 'quota');
+      const reason = errorReason(text);
+      log('drive', res.status, reason);
+      const busy = res.status === 429 || (res.status === 403 && RATE_REASONS.has(reason));
+      if (read && i < 2 && (busy || res.status >= 500)) { await new Promise((r) => setTimeout(r, i ? 1500 : 500)); continue; }
+      if (busy) throw new HttpError(503, 'drive_busy');
+      if (res.status >= 500 || res.status === 408) throw new HttpError(503, 'upstream_busy', 'drive');
+      throw new HttpError(500, 'internal');
+    }
   }
 
   function toDriveFile(f: RawFile): DriveFile {

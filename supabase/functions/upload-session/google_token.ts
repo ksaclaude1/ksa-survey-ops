@@ -37,10 +37,11 @@ export async function getAccessToken(env: Env, fetchFn: FetchFn, log: Logger = c
         refresh_token: env.GOOGLE_REFRESH_TOKEN,
         grant_type: 'refresh_token',
       }),
+      signal: AbortSignal.timeout(15_000), // 12-17 점검
     });
   } catch {
     log('google_token', 'network');
-    throw new HttpError(500, 'internal');
+    throw new HttpError(503, 'upstream_busy', 'google'); // 12-17: 잠깐 기다리면 되는 일 — 예전엔 500 internal
   }
 
   if (!res.ok) {
@@ -48,7 +49,8 @@ export async function getAccessToken(env: Env, fetchFn: FetchFn, log: Logger = c
     const errorCode = body !== null && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
     log('google_token', res.status, errorCode);
     const isInvalidGrant = res.status === 400 && errorCode === 'invalid_grant';
-    throw new HttpError(isInvalidGrant ? 503 : 500, isInvalidGrant ? 'google_auth' : 'internal');
+    if (isInvalidGrant) throw new HttpError(503, 'google_auth');
+    throw res.status >= 500 ? new HttpError(503, 'upstream_busy', 'google') : new HttpError(500, 'internal');
   }
 
   const data = (await res.json().catch(() => null)) as { access_token?: unknown; expires_in?: number } | null;

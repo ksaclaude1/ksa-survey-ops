@@ -28,7 +28,8 @@ test('invalid_grant maps to HttpError(503, google_auth)', async () => {
   );
 });
 
-test('a network failure is logged as (google_token, network) without any secret, then mapped to 500', async () => {
+// 12-17 점검: 연결 끊김 = 잠깐 뒤 다시(503 upstream_busy) — 예전엔 버그와 같은 500 internal
+test('a network failure is logged as (google_token, network) without any secret, then mapped to 503 upstream_busy', async () => {
   resetTokenCache();
   const logged: unknown[][] = [];
   const failingFetch: typeof fetch = async () => {
@@ -37,7 +38,7 @@ test('a network failure is logged as (google_token, network) without any secret,
 
   await assert.rejects(
     () => getAccessToken(env(), failingFetch, (...args: unknown[]) => logged.push(args)),
-    (e: unknown) => e instanceof HttpError && e.status === 500 && e.code === 'internal',
+    (e: unknown) => e instanceof HttpError && e.status === 503 && e.code === 'upstream_busy',
   );
 
   assert.ok(logged.some((args) => args[0] === 'google_token' && args[1] === 'network'));

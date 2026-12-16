@@ -8,7 +8,7 @@ import type { AppCtx } from './actions/app.ts';
 import { HttpError } from './errors.ts';
 import { isCalendarDay, riyadhToday } from './validate.ts';
 import { ETC_BASE_NAME, ETC_IMPORT_RE, ETC_MERGED_NAME, etcBaseDir, etcDir, etcMergedDayDir, roadControlDir, ROAD_CONTROL_ZIP_RE, roadControlOldZipName, roadControlZipName } from './paths.ts';
-import { dispatchGithub, githubConfigured } from './compute.ts';
+import { dispatchGithub, githubConfigured, reportDispatch } from './compute.ts';
 
 // 병합본 상한(리뷰 m5) — Edge 실행 시간 제한(150~400 s)이 스트림에도 걸린다. 화면은 100 MB를 넘으면 {offset, length} 조각으로 받는다.
 export const MAX_ETC_BYTES = 300 * 1024 * 1024;
@@ -71,6 +71,7 @@ export async function afterSubmissionEtc(db: Db, env: Env, fetchFn: FetchFn, log
     if (seq != null) await send(db, env, fetchFn, day, seq);
   } catch (err) {
     log('etc_merge', err instanceof HttpError ? err.code : 'unknown');
+    if (err instanceof HttpError && err.code === 'dispatch_failed') await reportDispatch(db, `ETC 병합 ${day}`, err); // 12-17 점검
   }
 }
 

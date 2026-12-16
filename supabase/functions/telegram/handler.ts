@@ -10,7 +10,8 @@ import type { Env } from '../upload-session/auth.ts';
 import type { FetchFn, Logger } from '../upload-session/google_token.ts';
 import type { Defer } from '../upload-session/webhook.ts';
 import { riyadhToday } from '../upload-session/validate.ts';
-import { answerButton, editButtons, sendButtons, sendDocument, sendText, type BotEnv } from './tg.ts';
+import { answerButton, editButtons, sendButtons, sendDocument, sendText, sendTyping, type BotEnv } from './tg.ts';
+import { flushBot } from '../upload-session/bot_notify.ts';
 import { apply, load, loadPc, loadWeekly, PICK_TOOLS, view, type Cand, type PickArgs } from './picker.ts';
 
 /** guest = 12-16 허가한 단톡방의 등록 안 한 사람(보기 기능만 — 명령·PC로 받기·올리기·/저장 안 됨) */
@@ -60,10 +61,21 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
   const mention = bot ? new RegExp(`@${bot.replace(/[^a-z0-9_]/g, '')}\\b`, 'gi') : null;
   const today = () => riyadhToday(deps.now?.() ?? new Date());
   // 누구인지: 등록된 사람, 아니면 허가한 단톡방(bot_groups)에서는 손님(보기만), 아니면 null. 단톡방은 불릴 때마다 기억한다(관리자가 웹에서 켠다).
+  // 12-17 점검: 스스로 못 푼 일은 문제 기록 + 관리자 텔레그램(app_error_report, 30분 안 같은 것은 횟수만). 절대 던지지 않는다.
+  const report = (place: string, message: string, detail: string) =>
+    db.rpc('app_error_report', { p_source: '텔레그램', p_who: '', p_place: place, p_message: message, p_detail: detail.slice(0, 500) })
+      .catch(() => log('bot', 'report_failed'));
+  const why = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 300);
+
   async function whoIs(from: TgUser, chat: { id: number; type: string; title?: string }): Promise<BotUser | null> {
     const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
     if (chat.type === 'private') return user;
-    const ok = await db.rpc<boolean>('bot_group_seen', { p_chat: chat.id, p_title: chat.title ?? '' }).catch(() => false);
+    // 12-17: DB 오류를 '등록 안 됨'으로 보여 주지 않는다(예전엔 .catch(() => false)) — 등록된 사람은 그대로, 손님 판단만 못 하면 오류로
+    const ok = await db.rpc<boolean>('bot_group_seen', { p_chat: chat.id, p_title: chat.title ?? '' }).catch((e) => {
+      log('bot', 'group_seen_failed');
+      if (user) return false;
+      throw e;
+    });
     if (user) return user;
     return ok ? { name: `단톡방 손님 ${(from.first_name ?? '').slice(0, 20) || from.id}`, is_admin: false, can_command: false, guest: true } : null;
   }
@@ -113,6 +125,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       const v = view(tool, a, t);
       const msg = await sendButtons(env, fetchFn, log, chatId, v.text, v.keyboard, group ? m.message_id : undefined);
       if (msg !== null) await db.rpc('bot_pending_set', { p_chat: key, p_tool: tool, p_args: { ...a, msg }, p_summary: v.text.split('\n')[0] });
+      else await reply('버튼 글을 보내지 못했습니다(텔레그램 오류) — 잠시 뒤 같은 명령을 다시 보내 주세요.'); // 12-17: 예전엔 아무 답 없음
     }
 
     // 12-16(사용자 「자주 쓰는 명령어는 저장 해놓을 수 없어?」): /명령 — 기본(AI 없이 바로) + 사람마다 저장한 것
@@ -156,7 +169,17 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     }
     if (cmd === 'status' || cmd === '현황') ask = `오늘 현황 정리해줘 ${rest}`.trim();
 
-    const pending = await db.rpc<Pending | null>('bot_pending_take', { p_chat: key });
+    // 12-17 점검: 버튼 글(iWizard·병합 등)이 열려 있으면 다른 말을 해도 지우지 않는다(예전엔 질문 하나로 버튼이 '끝난 요청'이 됐다).
+    // 예/아니오로 확인하는 명령만 꺼낸다 — 다른 말이 오면 예전처럼 취소(엉뚱한 '예'로 옛 명령이 돌지 않게).
+    const peeked = await db.rpc<Pending | null>('bot_pending_peek', { p_chat: key });
+    const picker = !!peeked && PICK_TOOLS.has(peeked.tool);
+    const pending = picker ? null : peeked && await db.rpc<Pending | null>('bot_pending_take', { p_chat: key });
+    if (picker && isNo(ask)) { // 글로 "취소" = 버튼 글도 닫기(예전 그대로)
+      await db.rpc('bot_pending_take', { p_chat: key });
+      if (typeof peeked!.args.msg === 'number') await editButtons(env, fetchFn, log, chatId, peeked!.args.msg, '취소했습니다.', null);
+      return void (await save('취소했습니다.'));
+    }
+    if (picker && isYes(ask)) return void (await reply('위 버튼 글에서 [요청]을 눌러 주세요.'));
     const close = (t: string) => typeof pending?.args.msg === 'number' && editButtons(env, fetchFn, log, chatId, pending.args.msg, t, null); // 버튼 글도 닫는다
     if (pending && isYes(ask)) {
       const done = await deps.runCommand(user, pending.tool, pending.args, chatId);
@@ -174,7 +197,16 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     }
 
     const history = await db.rpc<Turn[]>('bot_history', { p_chat: key, p_before: id });
-    const out = await deps.brain({ user, history, text: ask });
+    await sendTyping(env, fetchFn, log, chatId); // 12-17: AI 답이 오래 걸려도 받았다는 표시
+    let out: BrainOut;
+    try {
+      out = await deps.brain({ user, history, text: ask });
+    } catch (e) {
+      // 12-17 점검: AI(Anthropic)가 바쁘거나 멈춰도 AI 없는 명령은 된다 — 그걸 알려 준다
+      log('bot', 'brain_failed', e instanceof Error ? e.name : 'unknown');
+      await report('텔레그램 AI 답', 'AI가 답하지 못했습니다(Anthropic 바쁨·키 문제일 수 있음). 계속되면 ANTHROPIC_API_KEY·사용량을 확인하세요.', why(e));
+      return void (await reply('AI가 지금 답하지 못합니다 — 잠시 뒤 다시 물어봐 주세요.\n/status /weekly /iwizard /merge /n1 /받기 /올리기 는 AI 없이 바로 됩니다.'));
+    }
     let answer = out.text;
     if (out.pending && PICK_TOOLS.has(out.pending.tool) && deps[needs(out.pending.tool)]) {
       // 12-16: iWizard·ETC 병합·N1 = 버튼으로 날짜·조사자 고르기. 모델이 이름을 말했으면 그 사람들만 체크해 둔다.
@@ -186,7 +218,9 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       answer = `${answer ? `${answer}\n\n` : ''}▶ ${out.pending.summary}\n실행할까요? (예/아니오, 10분 안에)`;
     }
     await save(answer);
-    for (const f of out.files ?? []) await sendDocument(env, fetchFn, log, chatId, f.name, f.bytes);
+    for (const f of out.files ?? []) {
+      if (!(await sendDocument(env, fetchFn, log, chatId, f.name, f.bytes))) await reply(`파일(${f.name})을 보내지 못했습니다 — 잠시 뒤 다시 요청해 주세요.`);
+    }
   }
 
   // 12-16 버튼 누름: 그 버튼 글을 연 사람(같은 방·같은 사람의 기다리는 명령, 글 번호 일치)만. [요청]은 take로 한 번만 실행.
@@ -209,7 +243,8 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       if (!(await db.rpc('bot_pending_take', { p_chat: key }))) return void (await ans('이미 처리했습니다'));
       await ans('요청하는 중…');
       const done = await deps.runCommand(user, p.tool, a as unknown as Record<string, unknown>, chatId);
-      await editButtons(env, fetchFn, log, chatId, msg, done, null);
+      // 12-17: 버튼 글을 못 고치면(텔레그램 오류) 결과를 새 글로 — 예전엔 결과가 사라졌다
+      if (!(await editButtons(env, fetchFn, log, chatId, msg, done, null))) await sendText(env, fetchFn, log, chatId, done);
       await db.rpc('bot_save', { p_chat: key, p_text: done });
       return;
     }
@@ -228,8 +263,11 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       await button(cq);
     } catch (e) {
       log('bot', 'button_failed', e instanceof Error ? e.name : 'unknown');
+      await report('텔레그램 버튼', '버튼을 처리하다 오류가 났습니다.', why(e));
       try {
         await answerButton(env, fetchFn, log, cq.id, '처리하다 오류가 났습니다');
+        // 12-17: 버튼 알림 글은 놓치기 쉽다 — 방에 글로도
+        if (cq.message) await sendText(env, fetchFn, log, cq.message.chat.id, '버튼을 처리하다 오류가 났습니다 — 잠시 뒤 같은 명령을 다시 보내 주세요. (관리자에게 자동으로 알렸습니다)');
       } catch { /* 로그만 */ }
     }
   }
@@ -239,8 +277,9 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       await handle(m);
     } catch (e) {
       log('bot', 'failed', e instanceof Error ? e.name : 'unknown');
+      await report('텔레그램 메시지', '메시지를 처리하다 오류가 났습니다.', why(e));
       try {
-        await sendText(env, fetchFn, log, m.chat.id, '처리하다 오류가 났습니다. 잠시 뒤 다시 보내 주세요.', m.chat.type !== 'private' ? m.message_id : undefined);
+        await sendText(env, fetchFn, log, m.chat.id, '처리하다 오류가 났습니다. 잠시 뒤 다시 보내 주세요. (관리자에게 자동으로 알렸습니다)', m.chat.type !== 'private' ? m.message_id : undefined);
       } catch { /* 보내기도 실패 — 로그만 */ }
     }
   }
@@ -250,11 +289,16 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     if (!sameSecret(env.TG_SECRET ?? '', req.headers.get('X-Telegram-Bot-Api-Secret-Token'))) return new Response('secret', { status: 401 });
     const raw = await req.text();
     if (raw.length > 1_000_000) return new Response('too large', { status: 413 });
-    let update: { message?: TgMsg; callback_query?: Callback };
+    let update: { message?: TgMsg; callback_query?: Callback; ksa_tick?: boolean };
     try {
       update = JSON.parse(raw);
     } catch {
       return new Response('ok', { status: 200 }); // 텔레그램이 다시 보내지 않게
+    }
+    // 12-17: pg_cron(ops_cron, 20261217000600)이 2분마다 깨움 — 쌓인 알림 보내기(밤에도). 비밀값은 위에서 이미 확인.
+    if (update?.ksa_tick === true) {
+      deps.defer(flushBot(db, env as unknown as Env, fetchFn, log));
+      return new Response('ok', { status: 200 });
     }
     const m = update?.message; // 수정·채널 등 다른 업데이트는 무시
     if (m?.chat && typeof m.message_id === 'number') deps.defer(run(m));

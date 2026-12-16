@@ -67,7 +67,8 @@ test('findPath returns the earliest same-name folder chain, or null without crea
   assert.ok(!drive.calls.some((c) => c.method === 'POST' && !c.url.startsWith('https://oauth2')));
 });
 
-test('other google errors map to HttpError(500, internal) without leaking the body or token', async () => {
+// 12-17 점검: Drive 5xx = 잠깐 기다리면 되는 일 → 503 upstream_busy(읽기는 두 번 더 해 본 뒤). 원문·토큰은 여전히 안 남긴다.
+test('google 5xx maps to HttpError(503, upstream_busy) after retries, without leaking the body or token', async () => {
   resetTokenCache();
   const sensitive = 'SECRET_INTERNAL_DETAIL_12345';
   const logged: unknown[][] = [];
@@ -84,11 +85,11 @@ test('other google errors map to HttpError(500, internal) without leaking the bo
 
   await assert.rejects(
     () => storage.ensurePath(['A']),
-    (e: unknown) => e instanceof HttpError && e.status === 500 && e.code === 'internal' && !e.message.includes(sensitive),
+    (e: unknown) => e instanceof HttpError && e.status === 503 && e.code === 'upstream_busy' && !e.message.includes(sensitive),
   );
 
   const loggedText = logged.flat().join(' ');
-  assert.deepEqual(logged, [['drive', 500, 'backendError']]); // 상태와 reason만 — 구글 원문은 서버 로그에도 남기지 않는다
+  assert.deepEqual(logged, Array(3).fill(['drive', 500, 'backendError'])); // 상태와 reason만(읽기 3번) — 구글 원문은 서버 로그에도 남기지 않는다
   assert.ok(!loggedText.includes(sensitive));
   assert.ok(!loggedText.includes('super-secret-token')); // 토큰은 로그에 절대 남지 않는다
 });
@@ -96,22 +97,20 @@ test('other google errors map to HttpError(500, internal) without leaking the bo
 test('a google error without errors[] logs error.status, and a non-JSON body logs no reason', async () => {
   resetTokenCache();
   const logged: unknown[][] = [];
-  const bodies = [JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'secret' } }), 'secret plain text'];
+  let body = JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'secret' } });
   const fetchFn: typeof fetch = async (url) => {
     if (url.toString().startsWith('https://oauth2.googleapis.com/token')) {
       return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
     }
-    return new Response(bodies.shift()!, { status: 503 });
+    return new Response(body, { status: 503 });
   };
   const storage = makeDriveStorage(env(), fetchFn, (...args: unknown[]) => logged.push(args));
 
   await assert.rejects(() => storage.ensurePath(['A']));
+  body = 'secret plain text';
   await assert.rejects(() => storage.ensurePath(['A']));
 
-  assert.deepEqual(logged, [
-    ['drive', 503, 'UNAVAILABLE'],
-    ['drive', 503, '-'],
-  ]);
+  assert.deepEqual(logged, [...Array(3).fill(['drive', 503, 'UNAVAILABLE']), ...Array(3).fill(['drive', 503, '-'])]);
 });
 
 test('the logged google reason is capped at 64 characters', async () => {
@@ -127,7 +126,7 @@ test('the logged google reason is capped at 64 characters', async () => {
 
   await assert.rejects(() => storage.ensurePath(['A']));
 
-  assert.deepEqual(logged, [['drive', 500, 'r'.repeat(64)]]);
+  assert.deepEqual(logged, Array(3).fill(['drive', 500, 'r'.repeat(64)]));
 });
 
 test('startUpload logs and throws when the google response has no Location header, without leaking the URL', async () => {

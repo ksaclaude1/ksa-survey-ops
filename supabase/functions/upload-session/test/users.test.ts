@@ -151,8 +151,9 @@ test('db.rpc maps RPC error codes to HttpError, everything else to 500 internal 
   assert.deepEqual(logs, []);
 
   await assert.rejects(() => call(reply(400, '{"code":"P0001","message":"constructor"}')), { status: 500, code: 'internal' });
-  await assert.rejects(() => call(reply(503, 'not json')), { status: 500, code: 'internal' });
+  // 12-17 점검: 502·503·504와 연결 끊김 = 잠깐 뒤 다시(503 upstream_busy), 로그에 어떤 함수였는지(원문·주소 없이)
+  await assert.rejects(() => call(reply(503, 'not json')), { status: 503, code: 'upstream_busy' });
   await assert.rejects(() => call(reply(200, 'not json')), { status: 500, code: 'internal' });
-  await assert.rejects(() => call(async () => { throw new Error('secret url'); }), { status: 500, code: 'internal' });
-  assert.deepEqual(logs, [['db', 400], ['db', 503], ['db', 'shape'], ['db', 'network']]);
+  await assert.rejects(() => call(async () => { throw new Error('secret url'); }), { status: 503, code: 'upstream_busy' });
+  assert.deepEqual(logs, [['db', 'x', 400], ['db', 'x', 503], ['db', 'shape'], ['db', 'x', 'Error']]);
 });

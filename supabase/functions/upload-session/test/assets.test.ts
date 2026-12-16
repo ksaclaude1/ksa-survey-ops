@@ -488,7 +488,8 @@ test('txt_texts: Drive 한도(429·403 rateLimit)·5xx는 다시 시도해 받�
   assert.deepEqual(out.texts, { 'r1.txt': 'r1', 'r2.txt': 'r2', 'r3.txt': 'r3' });
   assert.deepEqual(out.failed, { 'r4.txt': 'rate_limited', 'r5.txt': 'drive_error' });
   const media = (id: string) => drive.calls.filter((c) => c.url.includes(`/files/${id}?alt=media`)).length;
-  assert.deepEqual(['r1', 'r2', 'r3', 'r4'].map(media), [3, 4, 2, 4]); // 한 번 + 다시 최대 3번
+  // 12-17: Drive 읽기 자체가 잠깐 오류면 2번 더(최대 3번) — 그 위에 txt_texts가 다시 최대 3번(r4 = 4 × 3)
+  assert.deepEqual(['r1', 'r2', 'r3', 'r4'].map(media), [3, 4, 2, 12]);
 });
 
 test('txt_texts: 응답 글 합 상한 — 넘는 이름은 budget(화면이 다음 묶음으로), 첫 파일은 늘 받는다', async (t) => {

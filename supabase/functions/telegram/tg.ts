@@ -26,16 +26,37 @@ export function splitText(text: string): string[] {
   return out;
 }
 
-async function call(env: BotEnv, fetchFn: FetchFn, log: Logger, method: string, body: BodyInit, json: boolean): Promise<boolean> {
-  const res = await fetchFn(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: json ? { 'Content-Type': 'application/json' } : {},
-    body,
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) log('tg_send', method, res.status);
-  await res.body?.cancel();
-  return res.ok;
+// 12-17 점검: 429(retry_after)·5xx·연결 끊김은 한 번 더(최대 5초 기다림). 예전엔 연결 오류가 그대로 던져져 답·알림이 사라졌다.
+// 'message is not modified'(같은 글로 고쳐 쓰기)는 성공으로 본다.
+async function post(env: BotEnv, fetchFn: FetchFn, log: Logger, method: string, body: () => BodyInit, json: boolean): Promise<Response | null> {
+  for (let i = 0; ; i++) {
+    let res: Response;
+    try {
+      res = await fetchFn(`https://api.telegram.org/bot${env.TG_TOKEN}/${method}`, {
+        method: 'POST', headers: json ? { 'Content-Type': 'application/json' } : {}, body: body(), signal: AbortSignal.timeout(20_000),
+      });
+    } catch (e) {
+      log('tg_send', method, e instanceof Error ? e.name : 'error');
+      if (i === 0) continue;
+      return null;
+    }
+    if (res.ok) return res;
+    const text = await res.text().catch(() => '');
+    if (res.status === 400 && text.includes('message is not modified')) return new Response('{}', { status: 200 });
+    log('tg_send', method, res.status);
+    if (i === 0 && (res.status === 429 || res.status >= 500)) {
+      const after = Number((JSON.parse(text || '{}') as { parameters?: { retry_after?: number } }).parameters?.retry_after ?? 1);
+      await new Promise((r) => setTimeout(r, Math.min(5, Math.max(0, after || 1)) * 1000));
+      continue;
+    }
+    return null;
+  }
+}
+
+async function call(env: BotEnv, fetchFn: FetchFn, log: Logger, method: string, body: () => BodyInit, json: boolean): Promise<boolean> {
+  const res = await post(env, fetchFn, log, method, body, json);
+  await res?.body?.cancel();
+  return !!res;
 }
 
 /** 보냈으면 true(나눈 조각이 하나라도 실패하면 false — 대화 기록에 '보낸 답'으로 남기지 않게). reply = 단톡방에서 그 글에 답장으로. */
@@ -44,7 +65,7 @@ export async function sendText(env: BotEnv, fetchFn: FetchFn, log: Logger, chat:
   for (const part of splitText(text)) {
     const body = { chat_id: chat, text: part, link_preview_options: { is_disabled: true },
       ...(reply ? { reply_parameters: { message_id: reply, allow_sending_without_reply: true } } : {}) };
-    ok = (await call(env, fetchFn, log, 'sendMessage', JSON.stringify(body), true)) && ok;
+    ok = (await call(env, fetchFn, log, 'sendMessage', () => JSON.stringify(body), true)) && ok;
   }
   return ok;
 }
@@ -53,36 +74,35 @@ type Keyboard = { text: string; callback_data: string }[][];
 
 /** 버튼 달린 글 — 보낸 글 번호(나중에 고쳐 쓰려고), 실패면 null. */
 export async function sendButtons(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number, text: string, keyboard: Keyboard, reply?: number): Promise<number | null> {
-  const res = await fetchFn(`https://api.telegram.org/bot${env.TG_TOKEN}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chat, text, reply_markup: { inline_keyboard: keyboard },
-      ...(reply ? { reply_parameters: { message_id: reply, allow_sending_without_reply: true } } : {}) }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) {
-    log('tg_send', 'sendButtons', res.status);
-    await res.body?.cancel();
-    return null;
-  }
+  const res = await post(env, fetchFn, log, 'sendMessage', () => JSON.stringify({ chat_id: chat, text: text.slice(0, MAX_TEXT),
+    reply_markup: { inline_keyboard: keyboard }, ...(reply ? { reply_parameters: { message_id: reply, allow_sending_without_reply: true } } : {}) }), true);
+  if (!res) return null;
   const id = ((await res.json().catch(() => ({}))) as { result?: { message_id?: number } }).result?.message_id;
   return typeof id === 'number' ? id : null;
 }
 
 /** 버튼 글 고쳐 쓰기 — keyboard null이면 버튼을 없앤다(끝난 요청). */
 export function editButtons(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number, msg: number, text: string, keyboard: Keyboard | null): Promise<boolean> {
-  return call(env, fetchFn, log, 'editMessageText', JSON.stringify({ chat_id: chat, message_id: msg, text,
+  return call(env, fetchFn, log, 'editMessageText', () => JSON.stringify({ chat_id: chat, message_id: msg, text: text.slice(0, MAX_TEXT),
     reply_markup: { inline_keyboard: keyboard ?? [] } }), true);
 }
 
 export function answerButton(env: BotEnv, fetchFn: FetchFn, log: Logger, id: string, text?: string): Promise<boolean> {
-  return call(env, fetchFn, log, 'answerCallbackQuery', JSON.stringify({ callback_query_id: id, ...(text ? { text } : {}) }), true);
+  return call(env, fetchFn, log, 'answerCallbackQuery', () => JSON.stringify({ callback_query_id: id, ...(text ? { text: text.slice(0, 190) } : {}) }), true);
 }
 
-export async function sendDocument(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number, name: string, bytes: Uint8Array, caption?: string): Promise<void> {
-  const form = new FormData();
-  form.append('chat_id', String(chat));
-  if (caption) form.append('caption', caption.slice(0, 1000)); // 텔레그램 상한 1024
-  form.append('document', new Blob([bytes as BlobPart]), name);
-  await call(env, fetchFn, log, 'sendDocument', form, false);
+/** 보냈으면 true — 12-17: 못 보내면 부르는 쪽이 글로 알린다(예전엔 조용히 사라졌다). */
+export function sendDocument(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number, name: string, bytes: Uint8Array, caption?: string): Promise<boolean> {
+  return call(env, fetchFn, log, 'sendDocument', () => {
+    const form = new FormData();
+    form.append('chat_id', String(chat));
+    if (caption) form.append('caption', caption.slice(0, 1000)); // 텔레그램 상한 1024
+    form.append('document', new Blob([bytes as BlobPart]), name);
+    return form;
+  }, false);
+}
+
+/** '입력 중…' 표시 — AI 답이 오래 걸릴 때 받았다는 것만(실패해도 그만). */
+export function sendTyping(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number): Promise<boolean> {
+  return call(env, fetchFn, log, 'sendChatAction', () => JSON.stringify({ chat_id: chat, action: 'typing' }), true);
 }

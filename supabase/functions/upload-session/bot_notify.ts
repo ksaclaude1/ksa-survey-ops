@@ -8,19 +8,25 @@ import { sendDocument, sendText, type BotEnv } from '../telegram/tg.ts';
 
 /** 이 액션들 끝에 쌓인 알림을 보낸다(단계를 바꾸거나, 멈춘 요청을 닫는 액션들). */
 export const BOT_FLUSH = new Set(['iwizard_update', 'iwizard_claim', 'iwizard_ping', 'iwizard_cancel', 'iwizard_live',
-  'n1_update', 'n1_claim', 'n1_manual', 'n1_cancel', 'n1_live', 'pc_job_claim', 'pc_job_update']);
+  'n1_update', 'n1_claim', 'n1_manual', 'n1_cancel', 'n1_live', 'pc_job_claim', 'pc_job_update', 'error_report']);
+// 12-17: 밤에도 나가게 pg_cron(ops_cron)이 2분마다 telegram 함수를 깨워 flushBot을 부른다(텔레그램 웹훅과 같은 비밀값)
 
 export async function flushBot(db: Db, env: Env, fetchFn: FetchFn, log: Logger): Promise<void> {
   const token = (env as unknown as BotEnv).TG_TOKEN;
   if (!token) return;
   try {
-    const rows = await db.rpc<{ chat: number; text: string; file_name?: string | null; file_text?: string | null }[]>('bot_outbox_take', {});
+    // 12-17 점검: 꺼낸 글은 3분 동안 다른 곳이 안 집고, 보낸 것만 지운다(못 보내면 3분 뒤 다시 — 6번이면 문제 기록, 20261217000600)
+    const rows = await db.rpc<{ id: number; chat: number; text: string; file_name?: string | null; file_text?: string | null }[]>('bot_outbox_take', {});
     const bot = env as unknown as BotEnv;
+    const sent: number[] = [];
     for (const r of rows) {
       // 12-16: 로그 파일(.txt) 먼저 → 다음 줄이 결과 글(쌓인 순서 그대로)
-      if (r.file_name && r.file_text != null) await sendDocument(bot, fetchFn, log, r.chat, r.file_name, new TextEncoder().encode(r.file_text), r.text);
-      else await sendText(bot, fetchFn, log, r.chat, r.text);
+      const ok = r.file_name && r.file_text != null
+        ? await sendDocument(bot, fetchFn, log, r.chat, r.file_name, new TextEncoder().encode(r.file_text), r.text)
+        : await sendText(bot, fetchFn, log, r.chat, r.text);
+      if (ok) sent.push(r.id);
     }
+    if (sent.length) await db.rpc('bot_outbox_done', { p_ids: sent });
   } catch (e) {
     log('bot_notify', e instanceof Error ? e.name : 'unknown');
   }

@@ -30,6 +30,7 @@ import { N1_ACTIONS } from './actions/n1.ts';
 import { API_PATH_RE, apiGet, logQuery, makeLimiter } from './api.ts';
 import { afterAction, edgeDefer, realSleep, type Defer, type Sleep } from './webhook.ts';
 import { BOT_FLUSH, flushBot } from './bot_notify.ts';
+import { cause, report } from './report.ts';
 
 // 12-14(사용자 「오차가 있으면 안돼. 그냥 한도를 올려」): 256 KB → 4 MiB. 긴 메인도로 폴리곤 한 행이 200 KB를 넘어
 // 도시 추가에서 빠졌다. 로그인한 사람만 이 상한(익명은 4 KB 그대로). 화면 chunk.js MAX_ROW_BYTES(4,000,000)가 이보다 작다.
@@ -289,9 +290,17 @@ export function makeHandler(
         }
       }
     } catch (err) {
-      if (err instanceof HttpError) return jsonResponse(err.status, err.detail ? { error: err.code, detail: err.detail } : { error: err.code });
-      // 메시지·스택은 절대 로그하지 않는다 — URL 등 민감정보를 담을 수 있다 (S7).
-      log('handler', err instanceof Error ? err.name : 'unknown');
+      const act = typeof audit.action === 'string' ? audit.action : '?';
+      if (err instanceof HttpError) {
+        // 12-17 점검: 구글 로그인(새로 고침 토큰)이 끊기면 업로드·계산·병합이 다 멈춘다 — 사람이 고쳐야 하니 관리자에게
+        if (err.code === 'google_auth') {
+          defer(report(db, 'Google Drive 연결', 'Google Drive 로그인(새로 고침 토큰)이 만료·취소됐습니다 — 업로드·받기가 모두 멈춥니다. GOOGLE_REFRESH_TOKEN을 새로 받아 supabase secrets set으로 넣어 주세요.', act));
+        }
+        return jsonResponse(err.status, err.detail ? { error: err.code, detail: err.detail } : { error: err.code });
+      }
+      // 메시지·스택은 절대 로그하지 않는다 — URL 등 민감정보를 담을 수 있다 (S7). 12-17: 어떤 액션인지는 남긴다
+      log('handler', act, err instanceof Error ? err.name : 'unknown');
+      defer(report(db, `서버 ${act}`, '서버 코드에서 예상 못 한 오류가 났습니다 — 같은 일을 다시 해 보고, 계속되면 함수 로그를 확인해 주세요.', `${act}:${cause(err)}`));
       return jsonResponse(500, { error: 'internal' });
     }
   }

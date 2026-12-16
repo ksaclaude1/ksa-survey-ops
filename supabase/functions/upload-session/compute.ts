@@ -5,6 +5,7 @@ import type { Db } from './db.ts';
 import type { FetchFn, Logger } from './google_token.ts';
 import { HttpError } from './errors.ts';
 import { afterSubmissionEtc } from './etc_merge.ts';
+import { report } from './report.ts';
 
 export type ComputePayload = { day: string; reason: 'all_done' | 'manual' | 'late'; run_id: number };
 
@@ -59,9 +60,19 @@ export async function sendRun(db: Db, env: Env, fetchFn: FetchFn, payload: Compu
   try {
     await dispatchCompute(env, fetchFn, payload);
   } catch (err) {
+    // run 오류 글은 화면이 'dispatch_failed' 그대로 비교한다 — 원인(github_401 등)은 관리자 알림(reportDispatch)과 502 detail로
     await failRun(db, payload.run_id, 'dispatch_failed').catch(() => {});
     throw err;
   }
+}
+
+/** 12-17 점검: GitHub를 못 깨우면(토큰 만료·권한·저장소) 사람이 고쳐야 한다 — 관리자에게 할 일과 함께 */
+export async function reportDispatch(db: Db, what: string, err: unknown): Promise<void> {
+  const d = err instanceof HttpError ? err.detail ?? err.code : 'unknown';
+  const hint = /github_(401|403|bad_token)/.test(d) ? 'GitHub 토큰(GITHUB_TOKEN)이 만료됐거나 권한이 없습니다 — 새 토큰을 supabase secrets set GITHUB_TOKEN=… 으로 넣어 주세요.'
+    : /github_404/.test(d) ? 'GitHub 저장소 이름(GITHUB_REPO)이 맞지 않습니다 — 비밀값을 확인해 주세요.'
+    : 'GitHub에 잠시 연결되지 않았습니다 — 웹에서 다시 요청해 주세요(17:00·18:05 자동 계산도 다시 시도합니다).';
+  await report(db, what, `${what}을(를) GitHub 러너에 맡기지 못했습니다. ${hint}`, d);
 }
 
 // 업로드 완료·오늘 안 함 뒤(day = 'YYYY-MM-DD', today = 리야드 오늘). 전원 제출이면 run 시작 + dispatch. 절대 던지지 않는다 —
@@ -82,6 +93,7 @@ export async function afterSubmission(db: Db, env: Env, fetchFn: FetchFn, log: L
     if (started) await sendRun(db, env, fetchFn, { day, reason: started.reason, run_id: started.run_id });
   } catch (err) {
     log('compute', err instanceof HttpError ? err.code : 'unknown');
+    if (err instanceof HttpError && err.code === 'dispatch_failed') await reportDispatch(db, `매일 계산 ${day}`, err);
   }
   await afterSubmissionEtc(db, env, fetchFn, log, day); // 30차: 같은 "전원 제출"에 ETC 병합도 — 이것도 던지지 않는다
 }

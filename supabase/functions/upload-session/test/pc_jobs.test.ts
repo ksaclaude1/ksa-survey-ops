@@ -32,7 +32,8 @@ test('12-16 pc_jobs: 요청·가져가기·위클리 이미지·알림', async (
   // 조사자는 내 PC만, 관리자는 다른 PC도, 폴더는 드라이브부터
   await assert.rejects(req('조사자', '배준호', 'etc'), /forbidden/);
   await assert.rejects(req('조사자', '조사자', 'etc', 'reports'), /bad_request/);
-  await assert.rejects(pg.query(`select app_pc_job_request('조사자', '조사자', 'etc', '2026-12-17', null, '{}', null, 0)`), /bad_request/); // 내일
+  // 내일(리야드) — 12-17: 날짜를 박아 두면 그날이 오면 '내일'이 아니게 된다
+  await assert.rejects(pg.query(`select app_pc_job_request('조사자', '조사자', 'etc', ((now() at time zone 'Asia/Riyadh')::date + 1), null, '{}', null, 0)`), /bad_request/);
   const mine = (await req('조사자', '조사자', 'etc', null, 0, 1002)).v;
   assert.equal(mine.worker_seen, null); // 그 PC 업로더가 아직 한 번도 안 옴
   const other = (await req('배준호', '조사자', 'control', 'D:\\보고서')).v;

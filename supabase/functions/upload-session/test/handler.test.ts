@@ -239,7 +239,7 @@ test('an unexpected (non-HttpError) failure hides its message and logs only the 
   assert.deepEqual(await res.json(), { error: 'internal' });
   assert.deepEqual(logs, [
     ['min_uploader', 'unreadable'], // 111차: 업로더 판을 못 읽으면 막지 않고(fail open) 로그 한 줄 — 원문 없이
-    ['handler', 'SyntaxError'],
+    ['handler', 'sessions', 'SyntaxError'], // 12-17: 어떤 액션인지도(원문 없이)
     ['req', NAME, 'sessions', DAY, 500],
   ]);
 });

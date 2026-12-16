@@ -185,15 +185,16 @@ test('a missing TOKEN_SECRET is a 500 and issues no token', async (t) => {
   assert.deepEqual(await login(s, NAME, PIN), { status: 500, body: { error: 'internal' } });
 });
 
-test('a PostgREST failure is a 500 that logs only the status, never the service key', async (t) => {
+// 12-17 점검: DB 점검·과부하(503)는 '잠깐 뒤 다시'(503 upstream_busy) — 로그엔 함수 이름과 상태만
+test('a PostgREST 503 is a 503 upstream_busy that logs only the function and status, never the service key', async (t) => {
   const s = await setup(t, await rosterEnv());
   s.failWith = 503;
 
-  assert.deepEqual(await login(s, NAME, PIN), { status: 500, body: { error: 'internal' } });
-  assert.deepEqual(s.logs, [
-    ['db', 503],
-    ['req', '-', 'login', '-', 500], // 명단을 못 읽었으니 감사 로그에 이름도 없다
-  ]);
+  assert.deepEqual(await login(s, NAME, PIN), { status: 503, body: { error: 'upstream_busy', detail: 'db' } });
+  assert.equal(s.logs.length, 2);
+  assert.equal(s.logs[0][0], 'db');
+  assert.equal(s.logs[0][2], 503);
+  assert.deepEqual(s.logs[1], ['req', '-', 'login', '-', 503]); // 명단을 못 읽었으니 감사 로그에 이름도 없다
 
   // 명단은 읽혔는데 잠금 확인(login_charge)이 실패해도 로그인시키지 않는다(fail closed).
   s.failWith = 0;
@@ -202,7 +203,8 @@ test('a PostgREST failure is a 500 that logs only the status, never the service 
     String(url).endsWith('/login_charge') ? new Response('{"message":"boom"}', { status: 503 }) : s.pg.fetch(url, init);
   const handler = makeHandler(await rosterEnv(), fetchFn, () => s.clock.now, () => {});
   const res = await handler(post({ action: 'login', name: NAME, pin: PIN }));
-  assert.equal(res.status, 500);
+  assert.equal(res.status, 503); // 로그인시키지 않는다(토큰 없음)
+  assert.ok(!('token' in ((await res.json()) as object)));
 });
 
 test('re-issuing a PIN (new salt, even the same digits) revokes old tokens and login yields a new one', async (t) => {

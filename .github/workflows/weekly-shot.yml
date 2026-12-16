@@ -7,8 +7,9 @@ on:
   repository_dispatch:
     types: [weekly_shot]
 
+# 12-17 점검: 예전엔 그룹 하나라 요청이 셋 겹치면 가운데 것이 말없이 취소됐다 — 요청마다 따로 돈다(짧고 공개 저장소라 무료)
 concurrency:
-  group: weekly-shot
+  group: weekly-shot-${{ github.run_id }}
   cancel-in-progress: false
 
 permissions:
@@ -49,3 +50,25 @@ jobs:
           SHOT_PIN: ${{ secrets.WEEKLY_SHOT_PIN }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
         run: node scripts/weekly_shot.mjs
+
+      # 12-17 점검: 스크립트 전에 실패(글꼴·npm 설치·체크아웃)하거나 10분 시간 초과·취소면 스크립트의 실패 알림이 안 나간다 —
+      # 여기서 요청한 방(또는 PC 받기 요청)에 알린다. 스크립트가 이미 알렸으면(.shot_reported) 건너뜀.
+      - name: 실패 알림
+        if: failure() || cancelled()
+        env:
+          CHAT: ${{ github.event.client_payload.chat }}
+          PC_JOB: ${{ github.event.client_payload.pc_job }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+        run: |
+          [ -f .shot_reported ] && exit 0
+          MSG='❌ 위클리 캡처 실패 — 캡처 러너가 중간에 멈췄습니다(설치 실패·시간 초과). 잠시 뒤 다시 /weekly 해 보세요. 급하면 웹 대시보드 [위클리] → [캡처].'
+          if echo "$PC_JOB" | grep -Eq '^[0-9]{1,15}$'; then
+            curl -sS -m 20 -X POST "$SUPABASE_URL/rest/v1/rpc/pc_job_fail" -H "apikey: $SUPABASE_SERVICE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+              -H 'Content-Type: application/json' -d "{\"p_job\": $PC_JOB, \"p_error\": \"위클리 캡처 러너가 중간에 멈췄습니다\"}" || true
+          elif echo "$CHAT" | grep -Eq '^-?[0-9]{1,20}$'; then
+            curl -sS -m 20 -X POST "https://api.telegram.org/bot$TG_TOKEN/sendMessage" --data-urlencode "chat_id=$CHAT" --data-urlencode "text=$MSG" > /dev/null || true
+          fi
+          curl -sS -m 20 -X POST "$SUPABASE_URL/rest/v1/rpc/app_error_report" -H "apikey: $SUPABASE_SERVICE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+            -H 'Content-Type: application/json' -d '{"p_source":"러너","p_who":"weekly-shot","p_place":"위클리 캡처","p_message":"위클리 캡처 러너가 중간에 멈췄습니다(설치 실패·시간 초과·취소) — GitHub Actions 기록을 확인해 주세요.","p_detail":""}' > /dev/null || true

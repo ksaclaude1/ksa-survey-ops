@@ -25,7 +25,8 @@ export async function orOld<T>(call: Promise<T>, old: () => Promise<T>): Promise
   }
 }
 
-const CODES: Record<string, number> = { forbidden: 403, not_found: 404, bad_request: 400, stale: 409, conflict: 409, compute_running: 409, superseded: 409 };
+const DB_TIMEOUT_MS = 25_000;
+const CODES: Record<string, number> ={ forbidden: 403, not_found: 404, bad_request: 400, stale: 409, conflict: 409, compute_running: 409, superseded: 409 };
 
 export function makeDb(env: Env, fetchFn: FetchFn, log: Logger = console.error): Db {
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
@@ -39,11 +40,13 @@ export function makeDb(env: Env, fetchFn: FetchFn, log: Logger = console.error):
           method: 'POST',
           headers: { 'Content-Type': 'application/json', apikey: key, Authorization: `Bearer ${key}` },
           body: JSON.stringify(args),
+          signal: AbortSignal.timeout(DB_TIMEOUT_MS), // 12-17 점검: 멈춘 DB 호출이 함수 시간 상한까지 묶이지 않게
         });
         text = await res.text();
-      } catch {
-        log('db', 'network');
-        throw new HttpError(500, 'internal');
+      } catch (e) {
+        log('db', fn, e instanceof Error ? e.name : 'network');
+        // 12-17 점검: 연결 끊김·시간 초과 = 잠깐 기다리면 되는 일(503) — 예전엔 버그와 같은 500 internal
+        throw new HttpError(503, 'upstream_busy', 'db');
       }
 
       if (!res.ok) {
@@ -55,8 +58,9 @@ export function makeDb(env: Env, fetchFn: FetchFn, log: Logger = console.error):
           // 아래 500
         }
         if (typeof message === 'string' && Object.hasOwn(CODES, message)) throw new HttpError(CODES[message], message);
-        log('db', res.status);
+        log('db', fn, res.status);
         if (res.status === 404 && code === 'PGRST202') throw new RpcMissing();
+        if (res.status === 502 || res.status === 503 || res.status === 504) throw new HttpError(503, 'upstream_busy', 'db'); // 12-17: 점검·과부하
         throw new HttpError(500, 'internal');
       }
 

@@ -25,7 +25,9 @@ function optText(x: unknown, max: number): string | null {
   return x.slice(0, max);
 }
 
-export const N1_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unknown>) => Promise<unknown>> = {
+const ERROR_SOURCES = new Set(['업로더', '실행기', '웹']);
+
+export const N1_ACTIONS:Record<string, (ctx: AppCtx, body: Record<string, unknown>) => Promise<unknown>> = {
   // 12-16 텔레그램 받기 요청(20261217000100_pc_jobs.sql) — 업로더(그 사람 이름으로 로그인)가 30초마다 가져가 자기 PC에 받는다.
   // 요청은 텔레그램 함수가 rpc로 바로(app_pc_job_request). 여기는 업로더 쪽만 — 누구 것인지는 SQL이 이름으로 본다.
   async pc_job_claim(ctx, body) {
@@ -71,6 +73,24 @@ export const N1_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkno
   },
   n1_log(ctx, body) {
     return ctx.db.rpc('app_n1_log', { p_actor: ctx.name, p_id: idArg(body.id) });
+  },
+  // 12-17 문제 기록(20261217000500_app_errors.sql): 업로더·실행기·웹이 스스로 못 푼 일을 남기면 관리자 텔레그램으로(BOT_FLUSH).
+  // 누가 = 로그인한 이름(보내는 쪽이 못 바꾼다). 글 길이는 SQL이 자른다.
+  error_report(ctx, body) {
+    const src = body.source;
+    if (typeof src !== 'string' || !ERROR_SOURCES.has(src)) throw new HttpError(400, 'bad_request');
+    const text = (x: unknown, max: number) => (typeof x === 'string' ? x.slice(0, max) : '');
+    const place = text(body.place, 120), message = text(body.message, 1000);
+    if (!place.trim() || !message.trim()) throw new HttpError(400, 'bad_request');
+    const pc = text(body.pc, 60).trim();
+    return ctx.db.rpc('app_error_report', { p_source: src, p_who: pc ? `${ctx.name} · ${pc}` : ctx.name, p_place: place,
+      p_message: message, p_detail: text(body.detail, 2000) });
+  },
+  errors_get(ctx) {
+    return ctx.db.rpc('app_errors_get', { p_actor: ctx.name });
+  },
+  errors_resolve(ctx, body) {
+    return ctx.db.rpc('app_errors_resolve', { p_actor: ctx.name, p_id: idArg(body.id) });
   },
   // 12-16 텔레그램 비서 쓸 사람(20261216000200_assistant.sql) — 웹 [설정] 「텔레그램 비서」. 관리자만(SQL).
   // 12-16 허가한 단톡방(20261217000400_bot_groups.sql) — 관리자만(SQL)
