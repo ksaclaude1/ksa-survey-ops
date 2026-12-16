@@ -63,7 +63,8 @@ jobs:
 
   etc-merge:
     needs: check
-    if: always() && (github.event_name != 'schedule' || needs.check.outputs.need == 'true')
+    # 12-17 점검: 사전 검사가 실패해도(Supabase·Drive 잠깐 오류) 조용히 건너뛰지 않는다 — 필요한 것으로 보고 Windows에서 다시 본다
+    if: always() && (github.event_name != 'schedule' || needs.check.outputs.need == 'true' || needs.check.result == 'failure')
     runs-on: windows-latest
     timeout-minutes: 60
     # 32차: 범위 병합이 시간을 넘기면 남은 범위를 이 워크플로의 workflow_dispatch로 다시 부른다(GITHUB_TOKEN이 만든 workflow_dispatch는

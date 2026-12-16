@@ -33,8 +33,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from . import road_control
+from .supa import report as notify
 
 log = logging.getLogger('ci.etc_merge')
+PLACE = 'ETC 병합'
 
 # Drive 레이아웃 — supabase/functions/upload-session/paths.ts etcDir·etcMergedDir·etcMergedDayDir와 같아야 한다(tests가 대조).
 # 31차: 하루 = ETC_병합/{YYYYMMDD}_ETC/ 폴더 하나, 병합본 이름은 늘 etc.db.
@@ -182,6 +184,7 @@ def merge_day(day: str, drive, supa, runner, workdir: str, password: str) -> dic
     except Exception as e:  # 실패 = 기록하고 다음 날짜로(러너 전체는 계속)
         msg = redact(f'{type(e).__name__}: {e}', password)[:500]
         log.error('%s: 병합 실패 — %s', day, msg)
+        notify(supa, PLACE, f'{day} ETC 병합 실패 — 업로더에서 ETC 다시 병합 요청(또는 웹 [다시 병합])을 눌러 주세요', msg)
         return finish('실패', error=msg)
     finally:
         if tmp:
@@ -563,12 +566,16 @@ def main(argv: list[str] | None = None) -> int:
     if a.abort:
         n = supa.rpc('etc_merge_abort', {'p_day': a.day, 'p_error': ABORT_ERROR, 'p_pending': a.pending})
         print(json.dumps({'aborted': n}, ensure_ascii=False))
+        if n:  # 12-17 점검: '병합 중'·'대기'를 실패로 닫았다 = 러너가 중간에 끝남
+            notify(supa, PLACE, 'ETC 병합 러너가 중간에 끝났습니다 — 업로더에서 ETC 다시 병합 요청(또는 웹 [다시 병합])을 눌러 주세요',
+                   f'{n}건 실패로 닫음 (Actions 로그 확인)')
         return 0
     day = a.day or riyadh_today()
     miss = [k for k in ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN') if not env.get(k)]
     problem = None if a.check else password_problem(env.get('ETC_DB_PASSWORD'))
     if problem:  # 화면에 '실패'로 보이게 — 그날 + 대기 전부(리뷰 I2·m10). 값은 안 찍는다.
         supa.rpc('etc_merge_abort', {'p_day': day, 'p_error': problem, 'p_pending': True})
+        notify(supa, PLACE, 'ETC 병합 설정 오류 — GitHub 비밀값 ETC_DB_PASSWORD를 확인해 주세요', problem)
     if miss or problem:
         print('환경 변수 없음·잘못됨: ' + ', '.join(miss + (['ETC_DB_PASSWORD'] if problem else [])), file=sys.stderr)
         return 2

@@ -54,6 +54,15 @@ def write_result(drive, out_id: str, result: dict, workdir: str) -> None:
     drive.upload(out_id, '_result.json', path)
 
 
+def _report(a, detail: str) -> None:
+    """12-17 점검: 관리자 알림 — Supabase 비밀값이 없으면(옛 워크플로) 건너뜀. 던지지 않는다."""
+    env = os.environ
+    if env.get('SUPABASE_URL') and env.get('SUPABASE_SERVICE_KEY'):
+        from ci.supa import Supa, report
+        report(Supa(env['SUPABASE_URL'], env['SUPABASE_SERVICE_KEY']), 'iWizard ETC 합치기',
+               f'iWizard 요청 {a.job}번({a.day}) ETC 합치기 실패 — 웹에서 iWizard 요청을 다시 보내 주세요', detail)
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     ap = argparse.ArgumentParser(prog='python -m ci.iwizard_etc')
@@ -74,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     workdir = tempfile.mkdtemp(prefix='iwizard_etc_')
     if a.abort:
         write_result(drive, out_id, {'ok': False, 'error': '러너 준비 실패(Actions 로그 확인)'}, workdir)
+        _report(a, '러너 준비 실패(Actions 로그 확인)')
         return 0
     try:
         problem = password_problem(password)
@@ -83,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001 — 실행기가 기다리지 않게 실패를 적고 끝낸다
         result = {'ok': False, 'error': redact(f'{type(e).__name__}: {e}', password)[:500]}
     write_result(drive, out_id, result, workdir)
+    if not result['ok']:
+        _report(a, result['error'])
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result['ok'] else 1
 

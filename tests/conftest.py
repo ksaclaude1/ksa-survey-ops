@@ -18,3 +18,10 @@ def _min_off_one(monkeypatch):
     기준 자체는 test_b148_*가 monkeypatch로 따로 본다."""
     import engine.compute_city as cc
     monkeypatch.setattr(cc, "MIN_OFF", 1)
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch):
+    """12-17 점검: ci.supa.with_retry의 5·20·60초 대기를 시험에선 건너뛴다(다시 하는 횟수는 그대로)."""
+    import ci.supa
+    monkeypatch.setattr(ci.supa, "_sleep", lambda s: None)

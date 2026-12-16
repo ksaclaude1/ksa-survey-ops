@@ -11,6 +11,7 @@ Drive 날짜 폴더는 YYYYMMDD(업로드 서버와 같음), RPC 날짜는 YYYY-
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -32,9 +33,16 @@ from engine.rst import read_rst
 
 from . import webhook
 from .sheet import write_city
-from .supa import SupaError
+from .supa import SupaError, report
 
 log = logging.getLogger('ci.compute')
+
+# 12-17 점검: 이 러너가 맡은 run id를 적어 두는 파일(workdir 밑) — 워크플로가 실패·취소로 끝나면 --abort가 이걸 읽어 'running'을 실패로
+RUNS_FILE = 'runs_started.txt'
+ABORT_ERROR = '러너가 중간에 끊겼습니다(시간 초과·취소·네트워크) — 웹 [계산 다시]를 눌러 주세요'
+PLACE = '매일 계산'
+# ok여도 사람이 봐야 하는 경고(시트에 안 써짐·빠진 바운더리·조사자)
+NOTICE_WORDS = ('시트 기록 실패', '건너뜀')
 
 # ---- Drive 레이아웃 — supabase/functions/upload-session/paths.ts 와 같아야 한다(tests가 대조) ----
 ROOT = 'KSA_조사관리'
@@ -543,6 +551,37 @@ def _city(c: dict, day: str, targets: dict, svs: _Surveyors, run_id: int, drive,
     return {'rows': rec.get('rows', 0), 'counted': rec.get('counted', 0), 'warnings': warnings}
 
 
+def _note_run(workdir: str, run_id: int) -> None:
+    try:
+        os.makedirs(workdir, exist_ok=True)
+        with open(os.path.join(workdir, RUNS_FILE), 'a', encoding='utf-8') as f:
+            f.write(f'{run_id}\n')
+    except OSError as e:  # 못 적어도 계산은 — 서버 정리(pg_cron)가 오래 'running'인 것을 닫는다
+        log.warning('run id 기록 실패: %s', type(e).__name__)
+
+
+def abort(supa, workdir: str, run_id: int | None = None) -> int:
+    """12-17 점검: 워크플로 실패·취소 뒤 — 이 러너가 맡은 run(+ 받은 --run-id) 중 아직 queued·running인 것을 failed로. 닫은 수.
+    이미 끝난 run은 서버가 'stale'로 거절한다(그대로 둠)."""
+    ids = {run_id} if run_id else set()
+    try:
+        with open(os.path.join(workdir, RUNS_FILE), encoding='utf-8') as f:
+            ids |= {int(x) for x in f.read().split() if x.isdigit()}
+    except OSError:
+        pass
+    n = 0
+    for rid in sorted(ids):
+        try:
+            supa.rpc('compute_run_finish', {'p_run': rid, 'p_status': 'failed', 'p_warnings': [], 'p_error': ABORT_ERROR})
+            n += 1
+        except SupaError as e:
+            if not str(e).endswith(' stale'):
+                log.error('run %s 실패 기록 못 함: %s', rid, e)
+    if n:
+        report(supa, PLACE, ABORT_ERROR, f'run {", ".join(map(str, sorted(ids)))} 중 {n}개를 실패로 닫음')
+    return n
+
+
 def run(day: str, reason: str, run_id: int | None, drive, supa, sheets, workdir: str, *,
         today: str | None = None, extra_warnings: list[str] | None = None,
         no_cutoff: bool = False, only_city: int | None = None) -> dict:
@@ -561,6 +600,7 @@ def run(day: str, reason: str, run_id: int | None, drive, supa, sheets, workdir:
     if run_id is None:
         run_id = supa.rpc('compute_run_start', {'p_day': day, 'p_reason': reason, 'p_by': None})
         supa.rpc('compute_run_finish', {'p_run': run_id, 'p_status': 'running', 'p_warnings': [], 'p_error': None})
+    _note_run(workdir, run_id)
     drive = SystemFolders(drive)  # 14차: 자리는 run마다 새로 고른다
     warnings: list[str] = list(extra_warnings or [])
     cities: dict[str, dict] = {}
@@ -633,8 +673,18 @@ def run(day: str, reason: str, run_id: int | None, drive, supa, sheets, workdir:
         log.error('계산 실패: %s', errors[-1])
     warnings += [f'{name}: {w}' for name, r in cities.items() for w in r.get('warnings', [])]
     status = 'failed' if errors else 'ok'
-    supa.rpc('compute_run_finish', {'p_run': run_id, 'p_status': status, 'p_warnings': warnings,
-                                    'p_error': '; '.join(errors) or None})
+    try:  # 12-17 점검: 잠깐 오류는 supa가 다시(RETRY_RPCS). 다시 한 것이 이미 들어가 있으면 'stale' = 끝난 것
+        supa.rpc('compute_run_finish', {'p_run': run_id, 'p_status': status, 'p_warnings': warnings,
+                                        'p_error': '; '.join(errors) or None})
+    except SupaError as e:
+        if not str(e).endswith(' stale'):
+            report(supa, PLACE, f'{day} 계산 결과를 기록하지 못했습니다 — 웹 [계산 다시]를 눌러 주세요', str(e))
+            raise
+        log.warning('run %s 이미 끝남(다시 보낸 기록이 먼저 들어감 등)', run_id)
+    if errors:
+        report(supa, PLACE, f'{day} 계산 실패 — 웹 [계산 다시]를 눌러 주세요', '; '.join(errors))
+    elif notice := [w for w in warnings if any(k in w for k in NOTICE_WORDS)]:
+        report(supa, PLACE, f'{day} 계산은 됐지만 확인할 것이 있습니다 — 웹 계산 기록의 경고를 봐 주세요', '\n'.join(notice))
     # 웹훅은 줄에만 — main() 끝에서 시간 예산 안에 한 번에(리뷰 C1: 받는 곳이 죽어도 다음 run이 안 밀리게)
     webhook.queue_compute_finished(run_id, [n for n, r in cities.items() if 'error' not in r], since)
     return {'run_id': run_id, 'day': day, 'status': status, 'cities': cities, 'warnings': warnings,
@@ -726,6 +776,15 @@ def recompute(city_id: int, first: str | None, drive, supa, workdir: str, *, tod
     return out
 
 
+def _flush(supa) -> int:
+    """12-17 점검: 웹훅을 보내고, 못 보낸 것이 있으면 관리자 알림 한 번(run은 이미 끝나 run 경고엔 못 붙인다)."""
+    n = webhook.flush(supa)
+    if n:
+        report(supa, PLACE, f'계산 끝 알림(웹훅) {n}건을 못 보냈습니다 — 받는 쪽은 조회 API(updated_since)로 맞춰 주세요',
+               '[설정] 웹훅 기록 확인')
+    return n
+
+
 def _day(s: str) -> str:
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', s):
         raise argparse.ArgumentTypeError('YYYY-MM-DD')
@@ -749,21 +808,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--if-not-done', action='store_true',
                     help="그 날 이미 'ok' 실행이 있으면 아무것도 안 하고 끝(cron deadline용, compute_targets 전에 확인)")
     ap.add_argument('--workdir', default='.cache/ksa')
+    ap.add_argument('--abort', action='store_true',
+                    help="12-17 점검: 워크플로 실패·취소 뒤 — 이 러너가 맡은 run(+ --run-id) 중 끝나지 않은 것을 실패로")
     a = ap.parse_args(argv)
-    if a.recompute_city is None and (a.day is None or a.reason is None):
+    if not a.abort and a.recompute_city is None and (a.day is None or a.reason is None):
         ap.error('--day와 --reason이 필요합니다(또는 --recompute-city)')
-    need =['SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN']
+    need = ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY']
+    if not a.abort:
+        need += ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN']
     miss = [k for k in need if not os.environ.get(k)]
     if miss:
         print('환경 변수 없음: ' + ', '.join(miss), file=sys.stderr)  # 이름만, 값은 출력하지 않는다
         return 2
     env = os.environ
     supa = Supa(env['SUPABASE_URL'], env['SUPABASE_SERVICE_KEY'])
+    if a.abort:
+        print(json.dumps({'aborted': abort(supa, a.workdir, a.run_id)}))
+        return 0
+    with contextlib.suppress(OSError):  # 지난 실행이 남긴 run id(같은 PC에서 다시 돌릴 때) — --abort가 이번 것만 보게
+        os.remove(os.path.join(a.workdir, RUNS_FILE))
     if a.recompute_city is not None:
         g = Google(env['GOOGLE_CLIENT_ID'], env['GOOGLE_CLIENT_SECRET'], env['GOOGLE_REFRESH_TOKEN'])
         results = recompute(a.recompute_city, a.recompute_from, Drive(g), supa, a.workdir,
                             sheets=Sheets(g, env['SHEET_ID']) if env.get('SHEET_ID') else None)
-        webhook.flush(supa)
+        _flush(supa)
         for r in results:
             print(json.dumps({k: r[k] for k in ('run_id', 'day', 'status', 'warnings', 'error')}, ensure_ascii=False))
         return 1 if any(r['status'] == 'failed' for r in results) else 0
@@ -801,7 +869,7 @@ def main(argv: list[str] | None = None) -> int:
             seen.add(r['id'])
             log.info('대기 run %s (%s %s) 계산', r['id'], r['day'], r['reason'])
             results += one(r['day'], r['reason'], r['id'])
-    webhook.flush(supa)  # 계산이 다 끝난 뒤 — 최대 webhook.BUDGET_S초, 던지지 않는다
+    _flush(supa)  # 계산이 다 끝난 뒤 — 최대 webhook.BUDGET_S초, 던지지 않는다
     for w in notes:  # 붙일 실행이 없었다(--if-not-done 건너뜀, 대기 run 없음)
         log.warning('%s', w)
     for r in results:

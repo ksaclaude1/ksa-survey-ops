@@ -100,35 +100,41 @@ def queue_compute_finished(run_id: int, cities: list[str], since: str) -> None:
     _pending.append((run_id, cities, since))
 
 
-def flush(supa, *, budget: float = BUDGET_S, clock=time.monotonic, **kw) -> None:
-    """줄에 쌓인 compute.finished를 예산 안에서 보낸다. 웹훅끼리는 병렬, 한 웹훅의 여러 run은 차례로. 절대 던지지 않는다."""
+def flush(supa, *, budget: float = BUDGET_S, clock=time.monotonic, **kw) -> int:
+    """줄에 쌓인 compute.finished를 예산 안에서 보낸다. 웹훅끼리는 병렬, 한 웹훅의 여러 run은 차례로. 절대 던지지 않는다.
+    12-17 점검: 끝내 못 보낸 건수(본문을 못 만든 것·DB 오류 포함)를 돌려준다 — main()이 관리자 알림으로."""
     items, _pending[:] = list(_pending), []
     if not items:
-        return
+        return 0
     deadline = clock() + budget
+    dropped = 0
     try:
         hooks = supa.rpc('api_webhooks_for', {'p_event': 'compute.finished'}) or []
         if not hooks:
-            return
+            return 0
         bodies = []
         for run_id, cities, since in items:
             try:
                 bodies.append(envelope('compute.finished', supa.rpc(
                     'api_compute_finished', {'p_run': run_id, 'p_cities': cities, 'p_since': since})))
             except Exception as e:
+                dropped += len(hooks)
                 log.warning('compute.finished 본문 만들기 실패(run %s): %s', run_id, type(e).__name__)
     except Exception as e:
         log.warning('웹훅 compute.finished 보내기 실패: %s', type(e).__name__)
-        return
+        return len(items)
+    failed: list[int] = []  # list.append는 스레드 사이에서 안전
 
     def one(h: dict) -> None:
         for did, body in bodies:
             fail = lambda status, err: _record(supa, h['id'], 'compute.finished', status, err)  # noqa: E731
             status, err = deliver(h, 'compute.finished', did, body, clock=clock, deadline=deadline, on_fail=fail, **kw)
             if err:
+                failed.append(h['id'])
                 log.warning('웹훅 compute.finished #%s 실패: %s', h['id'], err)
             if err is None or err == 'budget':  # 103차 Codex: 실패 시도는 on_fail이 이미 기록 — 같은 시도를 두 번 안 남긴다
                 _record(supa, h['id'], 'compute.finished', status, err)
 
     with ThreadPoolExecutor(max_workers=min(8, len(hooks))) as ex:
         list(ex.map(one, hooks))
+    return dropped + len(failed)

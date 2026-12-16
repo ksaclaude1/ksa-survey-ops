@@ -82,6 +82,9 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           ETC_DB_PASSWORD: ${{ secrets.ETC_DB_PASSWORD }}
+          # 12-17 점검: 실패 알림(app_error_report)에만
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -m ci.iwizard_etc --job "$ARG_JOB" --day "$ARG_DAY" --nonce "$ARG_NONCE"
 
       # 설치 실패 등 병합 단계가 안 돈 채 끝나면 실행기가 40분을 기다리지 않게 실패를 적는다
@@ -97,4 +100,6 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: python -m ci.iwizard_etc --job "$ARG_JOB" --day "$ARG_DAY" --nonce "$ARG_NONCE" --abort

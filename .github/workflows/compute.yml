@@ -135,3 +135,19 @@ jobs:
             args+=(--if-not-done)
           fi
           python -m ci.compute "${args[@]}"
+
+      # 12-17 점검: 503·시간 초과·취소로 끝나도 run이 'running'('대기')에 머물지 않게 — 이 러너가 맡은 run(+ 받은 run id) 중
+      # 안 끝난 것을 실패로(끝난 run은 서버가 거절, 바뀌는 것 없음). 관리자 알림은 Python이(app_error_report).
+      - name: 실패·취소 기록
+        if: failure() || cancelled()
+        env:
+          ARG_RUN_ID: ${{ steps.args.outputs.run_id }}
+          PYTHONUTF8: '1'
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          args=(--abort)
+          if [[ "$ARG_RUN_ID" =~ ^[0-9]+$ ]]; then
+            args+=(--run-id "$ARG_RUN_ID")
+          fi
+          python -m ci.compute "${args[@]}"
