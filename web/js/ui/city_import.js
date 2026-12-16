@@ -8,7 +8,7 @@
 // 메인도로 바운더리 SHP를 따로 넣으면(5차 B) 메인 단위 = 그 폴리곤(bid 'M-' + ID 열 값, 메인 등급 연장) — 메시 칸 대신.
 // main.js가 60초마다 #app·#app-header를 다시 그리므로 <dialog>는 document.body에 붙여 그 영향을 안 받는다.
 import { el, button, askDialog } from './dom.js';
-import { call, callBytes, sendChunk } from '../api.js';
+import { call, callBytes, sendChunk, reportError, errDetail } from '../api.js';
 import { UPLOAD_CHUNK_BYTES, UPLOAD_RETRY_MS } from '../config.js';
 import { readPolygons, openDbf } from '../lib/shp.js';
 import { readLinkShp, meshTotal, kindFilter, shapeStop, endFlags, gradeMask } from '../lib/linkmatch.js';
@@ -537,7 +537,10 @@ function apiError(e, stage) {
       compute_running: '계산이 도는 중이라 지금은 덮어쓸 수 없습니다(아직 아무것도 안 바뀜). 계산이 끝난 뒤 [이어서 하기]를 눌러 주세요',
     });
   }
-  return '파일을 읽지 못했습니다. 파일이 그대로 있는지 확인해 주세요';
+  // 12-17 점검: 코드 없는 오류를 다 '파일을 읽지 못했습니다'로 말했다 — 진짜 파일 읽기 오류만 그 문구, 나머지는 관리자에게도 알린다.
+  if (e?.name === 'NotReadableError' || e?.name === 'NotFoundError') return '파일을 읽지 못했습니다. 파일이 그대로 있는지 확인해 주세요';
+  reportError('도시 바운더리 가져오기', '알 수 없는 오류로 멈췄습니다', `stage=${stage ?? ''} ${errDetail(e)}`);
+  return '알 수 없는 오류가 났습니다 — [이어서 하기]를 눌러도 같으면 관리자에게 알려 주세요';
 }
 
 /** link_files 목록 → 계산에 쓸 원본 링크 SHP·DBF 쌍(지도와 같은 pickLinkPair) + 그 판을 가리키는 key. 없으면 no_drive_links,
@@ -2072,7 +2075,10 @@ export function openCityImport({ city = null, existing = [], cities = [], mainRo
       // 실패해도 멈추지 않는다 — DB·새 파일은 이미 맞다. 결과에 알리고 [휴지통 다시 시도](다음 덮어쓰기도 다시 옮긴다).
       // 63차 리뷰: 링크를 덮어썼으면 끝난 뒤의 옛 판 링크 묶음 수(이번에 다시 올린 묶음은 새 판) — 못 받으면 안내 없음
       if (job.stage === 'trash' && job.linkDone && job.linkStale === undefined) {
-        job.linkStale = (await call('link_stale', { city_id: job.cityId }).catch(() => null))?.link_stale ?? 0;
+        job.linkStale = (await call('link_stale', { city_id: job.cityId }).catch((e) => {
+          reportError('도시 가져오기 — 옛 링크 묶음 수(link_stale)', '옛 판 링크 묶음 수를 못 받았습니다(가져오기는 끝남)', errDetail(e)); // 12-17 점검
+          return null;
+        }))?.link_stale ?? 0;
       }
       if (job.stage === 'trash') {
         for (const t of job.trash) {
@@ -2085,12 +2091,18 @@ export function openCityImport({ city = null, existing = [], cities = [], mainRo
             t.done = !t.failed;
           } catch (e) {
             if (e?.code === 'superseded') [t.superseded, t.done] = [true, true]; // 그 뒤 다른 덮어쓰기 — 그쪽이 정리(남의 새 파일을 안 옮김)
-            else t.error = true;
+            else {
+              t.error = true;
+              reportError('도시 가져오기 — 옛 파일 휴지통', '옛 파일을 휴지통으로 옮기지 못했습니다', errDetail(e)); // 12-17 점검
+            }
           }
         }
         // 56차: 칸 고르기 기억 — 바운더리를 저장했을 때만(도시 id가 정해진 뒤). 옛 Edge(400)·끊김은 조용히 넘긴다.
         if (job.rowCount || Object.keys(job.ow).length || job.attrParts.length) {
-          for (const lm of job.lenMaps ?? []) await call('len_map_set', { city_id: job.cityId, kind: lm.kind, map: lm.map }).catch(() => {});
+          for (const lm of job.lenMaps ?? []) {
+            await call('len_map_set', { city_id: job.cityId, kind: lm.kind, map: lm.map }).catch((e) => // 12-17 점검: 조용히 넘기되 관리자에게는
+              reportError('도시 가져오기 — 칸 고르기 기억(len_map_set)', '칸 고르기를 저장하지 못했습니다(가져오기는 끝남)', errDetail(e)));
+          }
         }
         job.stage = 'done';
       }

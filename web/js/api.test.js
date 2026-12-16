@@ -12,7 +12,17 @@ Object.defineProperty(globalThis, 'localStorage', {
   },
 });
 
-const { call, callBytes, ApiError, onUnauthorized, timeoutFor, onChanged, changed, CHANGED_MS, isWrite } = await import('./api.js');
+const { call, callBytes, ApiError, onUnauthorized, timeoutFor, onChanged, changed, CHANGED_MS, isWrite, reportError, errDetail, REPORT_GAP_MS, REPORT_MAX } = await import('./api.js');
+const { apiErrorText } = await import('./ui/errors.js');
+
+test('error_text_defaults: 새 기본 문구, 화면 문구가 먼저', () => {
+  assert.match(apiErrorText({ code: 'bad_response' }), /와이파이 로그인 화면/);
+  assert.match(apiErrorText({ code: 'busy' }), /요청이 많습니다/);
+  assert.match(apiErrorText({ code: 'unavailable' }), /서버 점검 중/);
+  assert.equal(apiErrorText({ code: 'upstream_busy' }), apiErrorText({ code: 'unavailable' }));
+  assert.match(apiErrorText({ code: 'unauthorized' }), /로그인이 만료/);
+  assert.equal(apiErrorText({ code: 'forbidden' }, { forbidden: '관리자만' }), '관리자만');
+});
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -93,13 +103,55 @@ test('unauthorized_clears_token: 토큰 붙여 보냈는데 401이면 토큰 지
   assert.equal(called, 1);
 });
 
-test('error_code_passthrough: {"error": code}를 그대로, 몸통이 깨졌으면 internal', async (t) => {
+test('error_code_passthrough: {"error": code}를 그대로, 몸통이 깨졌으면 상태로(429 busy·502~504 unavailable·나머지 internal)', async (t) => {
   t.mock.method(globalThis, 'fetch', () => Promise.resolve(json(409, { error: 'stale' })));
   await assert.rejects(call('set_dates'), (e) => e instanceof ApiError && e.code === 'stale' && e.status === 409);
   globalThis.fetch.mock.mockImplementation(() => Promise.resolve(json(429, { error: 'locked' })));
   await assert.rejects(call('login'), (e) => e.code === 'locked' && e.status === 429);
-  globalThis.fetch.mock.mockImplementation(() => Promise.resolve(new Response('<html>', { status: 502 })));
-  await assert.rejects(call('dashboard'), (e) => e.code === 'internal' && e.status === 502);
+  for (const [status, code] of [[502, 'unavailable'], [503, 'unavailable'], [504, 'unavailable'], [429, 'busy'], [500, 'internal']]) {
+    globalThis.fetch.mock.mockImplementation(() => Promise.resolve(new Response('<html>', { status })));
+    await assert.rejects(call('dashboard'), (e) => e.code === code && e.status === status, String(status));
+  }
+});
+
+// 12-17 점검: 200인데 JSON이 아님(와이파이 로그인 화면) → bad_response. 빈 본문·"null"은 그대로 null.
+test('bad_response: 200 HTML은 오류, 빈 본문·null은 값', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(new Response('<html>login</html>', { status: 200 })));
+  await assert.rejects(call('dashboard'), (e) => e instanceof ApiError && e.code === 'bad_response' && e.status === 200);
+  globalThis.fetch.mock.mockImplementation(() => Promise.resolve(new Response('', { status: 200 })));
+  assert.equal(await call('dashboard'), null);
+  globalThis.fetch.mock.mockImplementation(() => Promise.resolve(json(200, null)));
+  assert.equal(await call('dashboard'), null);
+});
+
+test('unauthorized_without_token: 토큰 없이 401(다른 탭에서 로그아웃)도 콜백 — login·names는 빼고', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve(json(401, { error: 'unauthorized' })));
+  let called = 0;
+  onUnauthorized(() => called++);
+  await assert.rejects(call('dashboard'), (e) => e.status === 401);
+  assert.equal(called, 1);
+  await assert.rejects(call('names'), (e) => e.status === 401);
+  assert.equal(called, 1);
+});
+
+test('report_rate_limit: 토큰 없으면 안 보냄, 같은 place 5분에 한 번, 한 페이지 10번까지, 실패는 조용히', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', (_u, init) => {
+    sent.push(JSON.parse(init.body));
+    return Promise.reject(new TypeError('Failed to fetch')); // 실패해도 던지지 않는다
+  });
+  assert.equal(reportError('a', 'm'), false); // 로그인 전
+  store.set('ksa_token', 'tok-1');
+  assert.equal(reportError('a', 'm', 'code=x'), true);
+  assert.equal(reportError('a', 'm'), false); // 5분 안 같은 place
+  assert.deepEqual(sent[0], { source: '웹', place: 'a', message: 'm', detail: 'code=x', action: 'error_report' });
+  t.mock.timers.tick(REPORT_GAP_MS);
+  assert.equal(reportError('a', 'm'), true);
+  for (let i = 0; i < 20; i++) reportError(`p${i}`, 'm');
+  assert.equal(sent.length, REPORT_MAX);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(errDetail(new ApiError('offline', 0)), 'code=offline status=0 name=Error');
 });
 
 // 5차 B 리뷰: 바이트 받기는 헤더가 온 뒤 본문이 멈춰도 시간 제한에 걸린다(진짜 fetch처럼 signal이 본문을 끊는다).
