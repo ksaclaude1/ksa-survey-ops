@@ -73,6 +73,15 @@ export const N1_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkno
     return ctx.db.rpc('app_n1_log', { p_actor: ctx.name, p_id: idArg(body.id) });
   },
   // 12-16 텔레그램 비서 쓸 사람(20261216000200_assistant.sql) — 웹 [설정] 「텔레그램 비서」. 관리자만(SQL).
+  // 12-16 허가한 단톡방(20261217000400_bot_groups.sql) — 관리자만(SQL)
+  bot_groups_get(ctx) {
+    return ctx.db.rpc('app_bot_groups_get', { p_actor: ctx.name });
+  },
+  bot_groups_set(ctx, body) {
+    const ids = body.enabled;
+    if (!Array.isArray(ids) || ids.length > 100 || ids.some((x) => typeof x !== 'number' || !Number.isSafeInteger(x))) throw new HttpError(400, 'bad_request');
+    return ctx.db.rpc('app_bot_groups_set', { p_actor: ctx.name, p_enabled: ids });
+  },
   bot_users_get(ctx) {
     return ctx.db.rpc('app_bot_users_get', { p_actor: ctx.name });
   },

@@ -656,6 +656,50 @@ export function botUsersField() {
   return box;
 }
 
+/** 12-16 사용자 「단톡방에 있으면 텔래그램 id 없어도 돼?」 → 허가한 단톡방: 봇이 불린 단톡방 목록(봇이 기억) — 켠 방에서는 등록 안 한 사람도
+ * 보기 기능(질문·현황·/weekly). 명령·PC로 받기·올리기·/저장은 등록된 사람만. 저장 = 켠 방 id 통째로(bot_groups_set). */
+export function botGroupsField() {
+  const box = el('div', 'field');
+  const list = el('div', 'bot-users');
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', '허가한 단톡방');
+  const msg = el('p', 'dlg-msg');
+  msg.setAttribute('role', 'alert');
+  const saveBtn = button('허가한 단톡방 저장', () => save(), 'btn sm');
+  saveBtn.disabled = true;
+  box.append(el('label', null, '허가한 단톡방'), list, saveBtn, msg,
+    el('p', 'field-note', '단톡방에서 봇에게 /start 를 보내면 여기 나타납니다. 켠 방은 등록 안 한 사람도 질문·현황·/weekly를 쓸 수 있습니다(데이터 읽기 — 외부 사람이 없는 방만 켜세요). 명령·PC로 받기·올리기는 등록된 사람만.'));
+  const rows = [];
+  call('bot_groups_get').then((groups) => {
+    if (!groups.length) list.append(el('p', 'field-note', '아직 봇이 불린 단톡방이 없습니다'));
+    for (const g of groups) {
+      const on = el('input');
+      on.type = 'checkbox';
+      on.checked = !!g.enabled;
+      on.setAttribute('aria-label', `${g.title || g.chat_id} 허가`);
+      const lab = el('label', 'bot-user');
+      lab.append(on, ` ${g.title || '(이름 없음)'} `, el('span', 'field-note', String(g.chat_id)));
+      list.append(lab);
+      rows.push({ id: Number(g.chat_id), on });
+    }
+    saveBtn.disabled = false;
+  }, (e) => (msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '목록을 못 읽었습니다' })));
+
+  async function save() {
+    msg.textContent = '';
+    saveBtn.disabled = true;
+    try {
+      await call('bot_groups_set', { enabled: rows.filter((r) => r.on.checked).map((r) => r.id) }, { key: 'bot_groups_set' });
+      msg.textContent = `저장했습니다 (${rows.filter((r) => r.on.checked).length}곳 허가)`;
+    } catch (e) {
+      msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '저장하지 못했습니다 — 다시 시도해 주세요' });
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+  return box;
+}
+
 /** 이름 체크 칸 묶음 — {action}_get → {names, users}, 저장 = {action}_set {names}. */
 function pickNamesField({ label, aria, action, save: saveLabel, note }) {
   const box = el('div', 'field');
@@ -741,6 +785,7 @@ export function openSettings(dash) {
     iwizardNotifyField(), // 12-08: iWizard 업로드 완료 알림 받을 사람(업로더)
     statusTabField(), // 12-15: 업로더 [현황] 탭 볼 관리자
     botUsersField(), // 12-16: 텔레그램 비서 쓸 사람·ID·명령 가능
+    botGroupsField(), // 12-16: 허가한 단톡방(등록 안 한 사람도 보기 기능)
   );
   dlg.append(head, body);
 

@@ -86,7 +86,7 @@ export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, 
       { type: 'advisor_20260301', name: 'advisor', model: ADVISOR, max_uses: 3 },
       { type: 'code_execution_20260120', name: 'code_execution' },
       ...READ_TOOLS,
-      WEEKLY_TOOL, PC_GET_TOOL, PC_UPLOAD_TOOL, // 12-16 등록된 사람 누구나
+      WEEKLY_TOOL, ...(user.guest ? [] : [PC_GET_TOOL, PC_UPLOAD_TOOL]), // 12-16 등록된 사람 누구나(단톡방 손님은 위클리만)
       ...(user.can_command ? COMMAND_TOOLS : []),
     ];
     const messages: Msg[] = toMessages(history, text);

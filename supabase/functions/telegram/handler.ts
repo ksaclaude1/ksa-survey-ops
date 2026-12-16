@@ -13,7 +13,8 @@ import { riyadhToday } from '../upload-session/validate.ts';
 import { answerButton, editButtons, sendButtons, sendDocument, sendText, type BotEnv } from './tg.ts';
 import { apply, load, loadPc, loadWeekly, PICK_TOOLS, view, type Cand, type PickArgs } from './picker.ts';
 
-export type BotUser = { name: string; is_admin: boolean; can_command: boolean };
+/** guest = 12-16 허가한 단톡방의 등록 안 한 사람(보기 기능만 — 명령·PC로 받기·올리기·/저장 안 됨) */
+export type BotUser = { name: string; is_admin: boolean; can_command: boolean; guest?: boolean };
 export type Turn = { role: 'user' | 'assistant'; text: string };
 export type Pending = { tool: string; args: Record<string, unknown>; summary: string };
 export type BrainOut = { text: string; files?: { name: string; bytes: Uint8Array; type: string }[]; pending?: Pending };
@@ -23,7 +24,7 @@ export type RunCommand = (user: BotUser, tool: string, args: Record<string, unkn
 const PICK_CMD: Record<string, string> = { iwizard: 'iwizard_request', merge: 'etc_merge_request', '병합': 'etc_merge_request', n1: 'n1_request', weekly: 'weekly_shot', '위클리': 'weekly_shot',
   '받기': 'pc_get', get: 'pc_get', pc: 'pc_get', '올리기': 'pc_upload', upload: 'pc_upload' };
 // 위클리 캡처는 등록된 사람 누구나(읽기만 — 데이터를 안 바꾼다), 나머지는 [명령 가능]만
-const allowed = (user: BotUser, tool: string) => ['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) || user.can_command;
+const allowed = (user: BotUser, tool: string) => (user.guest ? tool === 'weekly_shot' : ['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) || user.can_command);
 // 버튼 글을 그리는 데 필요한 것: 위클리·PC로 받기 = 도시 목록, 나머지 = 그날 iWizard 후보
 const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) ? 'cities' : 'cands');
 
@@ -39,9 +40,9 @@ const norm = (t: string) => t.toLowerCase().replace(/[\s.!?,~'"]+/g, '');
 export const isYes = (t: string) => YES.has(norm(t));
 export const isNo = (t: string) => NO.has(norm(t));
 
-type TgUser = { id: number; is_bot?: boolean; username?: string };
+type TgUser = { id: number; is_bot?: boolean; username?: string; first_name?: string };
 type TgMsg = {
-  message_id: number; from?: TgUser; chat: { id: number; type: string }; text?: string; caption?: string;
+  message_id: number; from?: TgUser; chat: { id: number; type: string; title?: string }; text?: string; caption?: string;
   reply_to_message?: { from?: TgUser };
 };
 
@@ -58,6 +59,14 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
   const bot = (env.TG_BOT_USERNAME ?? '').replace(/^@/, '').toLowerCase();
   const mention = bot ? new RegExp(`@${bot.replace(/[^a-z0-9_]/g, '')}\\b`, 'gi') : null;
   const today = () => riyadhToday(deps.now?.() ?? new Date());
+  // 누구인지: 등록된 사람, 아니면 허가한 단톡방(bot_groups)에서는 손님(보기만), 아니면 null. 단톡방은 불릴 때마다 기억한다(관리자가 웹에서 켠다).
+  async function whoIs(from: TgUser, chat: { id: number; type: string; title?: string }): Promise<BotUser | null> {
+    const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
+    if (chat.type === 'private') return user;
+    const ok = await db.rpc<boolean>('bot_group_seen', { p_chat: chat.id, p_title: chat.title ?? '' }).catch(() => false);
+    if (user) return user;
+    return ok ? { name: `단톡방 손님 ${(from.first_name ?? '').slice(0, 20) || from.id}`, is_admin: false, can_command: false, guest: true } : null;
+  }
 
   async function handle(m: TgMsg): Promise<void> {
     const from = m.from;
@@ -75,12 +84,14 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     };
 
     if (called && /^(start|id)(@\S+)?$/i.test(text.split(/\s+/)[0] ?? '') && raw.startsWith('/')) {
-      await reply(`텔레그램 ID: ${from.id}\n관리자가 웹 [설정] 「텔레그램 비서」에 이 번호를 넣으면 쓸 수 있습니다.`);
+      if (group) await db.rpc('bot_group_seen', { p_chat: chatId, p_title: m.chat.title ?? '' }).catch(() => false);
+      await reply(`텔레그램 ID: ${from.id}\n관리자가 웹 [설정] 「텔레그램 비서」에 이 번호를 넣으면 쓸 수 있습니다.` +
+        (group ? `\n이 단톡방(${m.chat.title ?? chatId})은 [설정] 「허가한 단톡방」에서 켜면 등록 안 한 사람도 보기 기능을 쓸 수 있습니다.` : ''));
       return;
     }
     const answerOnly = !called && (isYes(raw) || isNo(raw)); // 부르지 않은 "예/아니오" — 기다리는 명령이 있을 때만
     if (!called && !answerOnly) return;
-    const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
+    const user = await whoIs(from, m.chat);
     if (!user) {
       if (called) await reply(`등록되지 않은 사용자입니다. 관리자에게 텔레그램 ID ${from.id}를 알려 주세요.`);
       return;
@@ -128,6 +139,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
         mine.length ? '내가 저장한 명령:' : '저장한 명령 없음', ...mine.map((s) => `/${s.name} — ${s.body}`),
       ].join('\n')));
     }
+    if (user.guest && (cmd === '저장' || cmd === '삭제')) return void (await reply('명령 저장은 등록된 사람만 됩니다(/start로 ID를 받아 관리자에게).'));
     if (cmd === '저장') {
       const name = (rest.split(/\s+/)[0] ?? '').replace(/^\/+/, '').toLowerCase();
       const body = rest.slice(rest.split(/\s+/)[0]?.length ?? 0).trim();
@@ -183,7 +195,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     const chatId = cq.message!.chat.id, msg = cq.message!.message_id, key = `${chatId}:${cq.from.id}`;
     const p = await db.rpc<Pending | null>('bot_pending_peek', { p_chat: key });
     if (!p || p.args.msg !== msg || !PICK_TOOLS.has(p.tool)) return void (await ans('끝난 요청이거나, 요청한 사람만 고를 수 있습니다'));
-    const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(cq.from.id) });
+    const user = await whoIs(cq.from, cq.message!.chat);
     if (!user || !allowed(user, p.tool)) return void (await ans('명령 권한이 없습니다'));
     const a = p.args as unknown as PickArgs;
     const t = today();
