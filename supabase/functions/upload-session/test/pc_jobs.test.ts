@@ -109,7 +109,30 @@ test('12-16 pc_jobs upload: 본인 PC만(관리자도 남의 PC 안 됨)·14일 
   assert.equal(((await req('조사자', '조사자', today))[0] as { v: { id: number } }).v.id > id, true); // 끝난 뒤엔 다시 됨
 });
 
-test('12-17 올리기 끝 알림 = 그 업로드 뒤 계산이 끝날 때 한 번(경고 포함) · 계산이 안 돌면 10분 뒤 올리기만', async (t) => {
+test('12-17 계산 하나가 시작되면 결과를 못 적고 남은 앞 계산(running)은 실패로 닫힘 — 그 실패는 올리기 알림에 안 감', async (t) => {
+  const pg = await makePg();
+  t.after(() => pg.close());
+  await pg.query(`insert into users (name, pin_entry, is_admin) values ('조사자', 'y', false)`);
+  await pg.query(`insert into bot_users (name, tg_id) values ('조사자', '1002')`);
+  const day = ((await pg.query(`select ((now() at time zone 'Asia/Riyadh')::date)::text as d`))[0] as { d: string }).d;
+  const jid = ((await pg.query('select app_pc_job_request($1, $1, $2, $3, null, $4, null, 0) as v', ['조사자', 'upload', day, '{}']))[0] as { v: { id: number } }).v.id;
+  await pg.query(`update pc_jobs set status = 'running', started_at = now() - interval '10 minutes' where id = $1`, [jid]);
+  await pg.query(`update pc_jobs set status = 'done', finished_at = now() where id = $1`, [jid]);
+  const add = async () => ((await pg.query(`insert into compute_runs (day, reason, status, requested_at) values ($1, 'late', 'queued', clock_timestamp()) returning id`, [day]))[0] as { id: number }).id;
+  const dead = await add();
+  await pg.query(`update compute_runs set status = 'running' where id = $1`, [dead]); // 러너가 결과를 못 적고 끝남
+  const next = await add();
+  await pg.query(`update compute_runs set status = 'running' where id = $1`, [next]);
+  const rows = await pg.query(`select id, status, error from compute_runs order by id`) as { id: number; status: string; error: string | null }[];
+  assert.deepEqual(rows.map((r) => r.status), ['failed', 'running']);
+  assert.match(rows[0].error!, new RegExp(`뒤 계산 run ${next}가 이어서`));
+  const texts = async () => ((await pg.query(`select text from bot_outbox order by id`)) as { text: string }[]).map((r) => r.text);
+  assert.equal((await texts()).filter((x) => x.startsWith('✅')).length, 0); // 밀려 닫힌 계산의 실패는 알리지 않음
+  await pg.query(`update compute_runs set status = 'ok', finished_at = now() where id = $1`, [next]);
+  assert.match((await texts()).at(-1)!, new RegExp(`📊 매일 계산 끝\\(run ${next}\\)`));
+});
+
+test('12-17 올리기 끝 알림 =그 업로드 뒤 계산이 끝날 때 한 번(경고 포함) · 계산이 안 돌면 10분 뒤 올리기만', async (t) => {
   const pg = await makePg();
   t.after(() => pg.close());
   await pg.query(`insert into users (name, pin_entry, is_admin) values ('조사자', 'y', false)`);

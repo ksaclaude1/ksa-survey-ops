@@ -16,7 +16,8 @@ TIMEOUT = 120
 
 # 12-17 점검: 잠깐 오류(429·5xx·시간 초과·연결 끊김)는 5·20·60초 뒤 다시(모두 4번). 읽기·같은 걸 다시 해도 같은 RPC만(RETRY_RPCS).
 RETRY_DELAYS_S = (5, 20, 60)
-RETRY_CODES = frozenset({429, 500, 502, 503, 504})
+# 12-17 run 486: Supabase 앞단(Cloudflare)이 521을 내 계산 결과도 실패 정리도 못 적고 'running'으로 남았다 — 5xx 전부(520~524 포함)
+RETRY_CODES = frozenset({429, *range(500, 600)})
 # 읽기 시간 초과는 URLError가 아니라 TimeoutError 그대로, 끊긴 응답은 http.client 예외 — 다 네트워크 오류로 본다
 NET_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
 # 다시 불러도 결과가 같은 RPC — 읽기 + 상태 덮어쓰기(finish·abort)

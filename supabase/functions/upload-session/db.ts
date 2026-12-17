@@ -60,7 +60,7 @@ export function makeDb(env: Env, fetchFn: FetchFn, log: Logger = console.error):
         if (typeof message === 'string' && Object.hasOwn(CODES, message)) throw new HttpError(CODES[message], message);
         log('db', fn, res.status);
         if (res.status === 404 && code === 'PGRST202') throw new RpcMissing();
-        if (res.status === 502 || res.status === 503 || res.status === 504) throw new HttpError(503, 'upstream_busy', 'db'); // 12-17: 점검·과부하
+        if (res.status >= 502) throw new HttpError(503, 'upstream_busy', 'db'); // 12-17: 점검·과부하(Cloudflare 520~524 포함)
         throw new HttpError(500, 'internal');
       }
 

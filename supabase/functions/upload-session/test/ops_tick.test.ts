@@ -72,7 +72,8 @@ test('12-17 ops_tick: 멈춘 iWizard·PC 받기·계산·ETC 병합을 닫고 �
   const run = async (status: string, req: string) => ((await pg.query(
     `insert into compute_runs (day, reason, status, requested_at) values ('2026-12-16', 'manual', 'queued', now() - $1::interval) returning id`, [req]))[0] as { id: number }).id;
   const stuck = await run('running', '8 hours'), queued = await run('queued', '3 hours'), fresh = await run('running', '5 hours');
-  await pg.query(`update compute_runs set status = 'running' where id in ($1, $2)`, [stuck, fresh]);
+  // 12-17(20261217001000): 러너는 한 번에 하나 — running은 하나씩(새로 시작하면 앞 running은 닫힘). fresh는 첫 청소 뒤에 시작.
+  await pg.query(`update compute_runs set status = 'running' where id = $1`, [stuck]);
   await pg.query(`update compute_runs set started_at = now() - interval '7 hours' where id = $1`, [stuck]);
   // ETC: 2시간 전 시작한 병합 중 → 실패
   await pg.query(`insert into etc_merges (day, status, started_at, requested_at) values ('2026-12-16', '병합 중', now() - interval '2 hours', now() - interval '2 hours')`);
@@ -86,7 +87,9 @@ test('12-17 ops_tick: 멈춘 iWizard·PC 받기·계산·ETC 병합을 닫고 �
   assert.equal(await st('pc_jobs', alive), 'pending');
   assert.equal(await st('compute_runs', stuck), 'failed');
   assert.equal(await st('compute_runs', queued), 'queued');
-  assert.equal(await st('compute_runs', fresh), 'running');
+  await pg.query(`update compute_runs set status = 'running' where id = $1`, [fresh]);
+  await pg.query(`select ops_tick()`);
+  assert.equal(await st('compute_runs', fresh), 'running'); // 5시간 전 요청이어도 방금 시작 → 그대로
   assert.deepEqual(await pg.query(`select status from etc_merges`), [{ status: '실패' }]);
   const places = ((await pg.query(`select place from app_errors order by id`)) as { place: string }[]).map((x) => x.place);
   // 계산은 둘: 멈춘 것을 닫음 + 3시간째 대기(상태는 그대로, 알림만 한 번)
