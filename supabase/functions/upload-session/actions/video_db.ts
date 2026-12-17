@@ -128,7 +128,10 @@ async function videoComplete(ctx: AppCtx, body: Record<string, unknown>) {
   await ctx.storage.putSmall(dirId, '_manifest.json',
     JSON.stringify({ day, label, uploader: ctx.name, files, completed_at: ctx.now.toISOString() }));
   // 155차 제출 줄 「영상 완료」 — 표시용이라 실패해도 업로드는 끝난 것(마이그레이션 전이면 함수가 없다)
-  await ctx.db.rpc('video_upload_record', { p_day: iso, p_name: label }).catch(() => ctx.log('video_upload_record', 'failed'));
+  // 12-17 업로더가 고른 도시(city_id, 없으면 null) — 마이그레이션 전이면 도시 없이 다시
+  const city = typeof body.city_id === 'number' && Number.isSafeInteger(body.city_id) && body.city_id > 0 ? body.city_id : null;
+  const rec = (a: Record<string, unknown>) => ctx.db.rpc('video_upload_record', { p_day: iso, p_name: label, ...a });
+  await (city ? rec({ p_city: city }).catch(() => rec({})) : rec({})).catch(() => ctx.log('video_upload_record', 'failed'));
   await syncVideoSheets(ctx); // 174차: 영상조사 관리시트 → 영상 조사 현황(실패해도 업로드는 성공, 실패 로그에)
   return { missing: [] };
 }

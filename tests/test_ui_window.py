@@ -37,6 +37,9 @@ class _C:
     def n1_worker_on(self):
         return False
 
+    def vdb_cities(self):
+        return [{'id': 1, 'name': '제다'}]
+
 
 @pytest.fixture(scope='module')
 def _one():

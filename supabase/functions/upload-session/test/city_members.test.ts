@@ -50,7 +50,7 @@ test('12-17 city_members: 관리자만, 현장은 조사자 계정만, 같은 �
   const kim = v.body.find((m: any) => m.name === '김봉근');
   const e = await call({ action: 'city_member_save', city_id: city, id: kim.id, name: '김봉근', kind: 'video' });
   assert.deepEqual(e.body.map((m: any) => [m.name, m.kind]), [['김봉근', 'video'], ['영상팀A', 'video']]);
-  assert.deepEqual((await dash()).surveyors, []); // 현장 명단 비었음(영상만)
+  assert.deepEqual((await dash()).surveyors, d0.surveyors); // 현장 명단 비었음(영상만) = 현장은 예전처럼 전원
   const del = await call({ action: 'city_member_delete', city_id: city, id: kim.id });
   assert.deepEqual(del.body.map((m: any) => m.name), ['영상팀A']);
   await call({ action: 'city_member_delete', city_id: city, id: del.body[0].id });

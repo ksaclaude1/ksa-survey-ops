@@ -1612,10 +1612,27 @@ class Controller:
         days = sorted({c['day'] for c in cands if c['day'] and _valid_day(c['day'])} | {self.today()}, reverse=True)
         return {'dir': root, 'busy': self.vdb_busy, 'rows': rows, 'day': self._vdb_the_day(root),
                 'days': [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in days], 'label': self._vdb_who(),
-                'names': sorted(set(self.cfg['accounts']) | ({self.cfg['name']} if self.cfg.get('name') else set()))}
+                'names': sorted(set(self.cfg['accounts']) | ({self.cfg['name']} if self.cfg.get('name') else set())),
+                'city': self.cfg.get('vdb_city')}
 
     def _vdb_who(self) -> str:
         return self._vdb_label or self.cfg.get('name') or ''
+
+    def vdb_cities(self) -> list[dict]:
+        """12-17 영상조사DB [도시] 목록 [{id, name}] — 로그인한 사람으로 묻는다."""
+        token = self.cfg.get('token')
+        if not token:
+            raise UserError(VDB_AUTH)
+        return self.broker_factory(token).cities()
+
+    def vdb_city_set(self, city: dict | None) -> None:
+        """12-17 사용자 「영상 조사db는 올릴 때 지역 넣을 수 있게 … 마지막 입력한 도시 쭉 기억되게」: 고른 도시 {id, name}(None = 지움)를 config에."""
+        with self._mu:
+            if city:
+                self.cfg['vdb_city'] = {'id': int(city['id']), 'name': str(city['name'])}
+            else:
+                self.cfg.pop('vdb_city', None)
+            self._save_quiet()
 
     def _vdb_the_day(self, root: str) -> str:
         """_mu 안. 영상 탭 [조사 날짜]: 고른 날, 아니면 폴더 안 최신 날짜(오늘보다 뒤면 오늘), 없으면 오늘."""
@@ -1674,23 +1691,24 @@ class Controller:
             if not dbs:
                 raise UserError(PAGE_TEXT['vdb_empty'])
             dbs = [(d, label, p, self._vdb_keys(p, video_db.candidates(p))) for d, label, p in dbs]  # 누른 때 고른 것
+            city_id = (self.cfg.get('vdb_city') or {}).get('id')  # 12-17 고른 도시(없으면 도시 없이)
             self.vdb_busy = True
             self.vdb_status = {p: VDB_WAIT for _, _, p, _ in dbs}
             broker = self.broker_factory(token)
         try:
-            threading.Thread(target=self._vdb_work, args=(broker, dbs), daemon=True).start()
+            threading.Thread(target=self._vdb_work, args=(broker, dbs, city_id), daemon=True).start()
         except BaseException:
             with self._mu:
                 self.vdb_busy = False
             raise
 
-    def _vdb_work(self, broker: Broker, dbs: list[tuple[str, str, str, set[str]]]) -> None:
+    def _vdb_work(self, broker: Broker, dbs: list[tuple[str, str, str, set[str]]], city_id: int | None = None) -> None:
         try:
             for day, label, path, keys in dbs:
                 with self._mu:
                     self.vdb_status[path] = VDB_RUN
                 try:
-                    job, _ = video_db.upload_db(broker, self.sd, day, label, path, self.rules, keys)
+                    job, _ = video_db.upload_db(broker, self.sd, day, label, path, self.rules, keys, city_id)
                     note = VDB_NOFILE if job is None else VDB_DONE if job.state == 'done' else (
                         VDB_OFFLINE if job.state == 'offline' else VDB_AUTH if job.state == 'auth' else VDB_FAIL)
                 except Exception as e:  # noqa: BLE001 — 한 폴더가 실패해도 다음 폴더는 올린다. 타입만 남긴다(경로가 메시지에 있을 수 있음)

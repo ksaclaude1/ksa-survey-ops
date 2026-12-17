@@ -69,6 +69,8 @@ export async function complete(
   now: Date,
   hook: CompletedHook = noHook,
   cityMd5: (day: string) => Promise<string | null> = async () => null,
+  // 12-17: GPSLog(없으면 rst) 좌표로 그날 도시(upload_city)를 정한다 — 도시 md5를 읽기 전에. 실패해도 업로드는 그대로.
+  detect: (day: string, tree: Map<string, DriveFile>) => Promise<unknown> = async () => null,
 ): Promise<{ missing: string[]; drive_only?: string[] }> {
   const req = asObject(body);
   const { day, files: rawFiles, skipped: rawSkipped, link_md5: rawLinkMd5, edit: rawEdit } = req;
@@ -106,6 +108,7 @@ export async function complete(
     if (!actual || actual.size !== f.size || actual.md5 !== f.md5) missing.push(f.rel);
   }
   if (missing.length > 0) return { missing };
+  await detect(dayValue, rawTree).catch(() => null);
   // 97차(사용자 "_link.dat은 도시 만들 때 올리니까 그것만 사용해"): 도시 탭에서 고른 도시의 도로망 md5가 있으면 그것, 없으면 exe 값(옛 방식).
   const picked = await cityMd5(dayValue);
   const linkMd5 = picked !== null && MD5_RE.test(picked) ? picked : exeMd5;

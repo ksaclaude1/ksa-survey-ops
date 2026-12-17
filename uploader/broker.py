@@ -133,6 +133,10 @@ class Broker:
         """136차 [ETC 내려받기]: 그날('YYYY-MM-DD') 병합본 {day, id, size, md5, access_token} | None. 활성 사용자 누구나."""
         return self._post({'action': 'etc_merged_file', 'day': day})
 
+    def cities(self) -> list[dict]:
+        """12-17 영상조사DB [도시] 목록 [{id, name}]."""
+        return self._post({'action': 'cities'}).get('cities') or []
+
     def control_info_mine(self) -> dict | None:
         """176차: 내 도시(배정 바운더리가 가장 많은 도시) 통제정보 {city_id, city, latest:{day,status,size,file_name,…}|null, days} | None."""
         return self._post({'action': 'control_info_mine'})

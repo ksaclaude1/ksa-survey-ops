@@ -25,6 +25,7 @@ _ALLOWED_KEYS = ('name', 'romio', 'rst_dir', 'explorer_dir', 'download_root', 'l
                  'n1_fail', 'iwizard_exe',
                  'n1_started',  # 12-17 점검: iWizard N1 업로드를 켠 날 {YYYYMMDD: 요청 번호} — 끝 기록 없이 남으면 다음에 _R{n}
                  'pc_jobs',  # 12-16 텔레그램 PC로 받기 — false면 이 PC는 안 가져감(없으면 켜짐)
+                 'vdb_city',  # 12-17 영상조사DB [도시] — 마지막 고른 {id, name}
                  'n1_worker')  # 12-16: 「이 PC에서 N1 요청 받기」(요청이 있을 때만 — 자동 업로드 아님)  # 12-09 [N1 업로드]: 날마다 실패 횟수 {YYYYMMDD: n}(업로드명 _R{n}) · iWizard.exe 경로
 
 

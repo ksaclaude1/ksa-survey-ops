@@ -712,6 +712,12 @@ class Window:
             w.bind('<Return>', f)
             w.bind('<FocusOut>', f)
         self._vdb_all_names: list[str] = []
+        # 12-17 사용자 「영상 조사db는 차라리 올릴 때 지역 넣을 수 있게 해줘. 마지막 입력한 도시 쭉 기억되게」
+        ttk.Label(vf, text='도시', style='CardMuted.TLabel').grid(row=3, column=0, sticky='w', padx=(0, 16), pady=(10, 0))
+        self.vdb_city = ttk.Combobox(vf, state='readonly')
+        self.vdb_city.grid(row=3, column=1, sticky='ew', pady=(10, 0))
+        self.vdb_city.bind('<<ComboboxSelected>>', self._vdb_city_set)
+        self._vdb_cities: list[dict] = []
         self.vdb = card()
         v = self.vdb.inner
         v.columnconfigure(0, weight=1)
@@ -1157,7 +1163,16 @@ class Window:
             self._set_if(self.vdb_dir, v.get('dir') or '')
         if getattr(self, 'tab', None) == 'vdb':
             self._vdb_names()
+            self._vdb_city_list()
         names = sorted(set(v.get('names') or []) | set(self._vdb_all_names))
+        # 12-17 [도시]: 서버 목록 + 기억한 도시(목록을 아직 못 받았어도 보이게)
+        kept = (v.get('city') or {}).get('name') or ''
+        cvals = [self.VDB_NO_CITY] + sorted({c['name'] for c in self._vdb_cities} | ({kept} if kept else set()))
+        if tuple(self.vdb_city.cget('values') or ()) != tuple(cvals):
+            self.vdb_city.configure(values=cvals)
+        if self.vdb_city.get() != (kept or self.VDB_NO_CITY):
+            self.vdb_city.set(kept or self.VDB_NO_CITY)
+        self.vdb_city.configure(state='disabled' if v.get('busy') else 'readonly')
         for box, vals, cur in ((self.vdb_who, names, v.get('label') or ''), (self.vdb_day, v.get('days') or [], V.iso(v.get('day')))):
             if tuple(box.cget('values') or ()) != tuple(vals):
                 box.configure(values=vals)
@@ -1332,6 +1347,31 @@ class Window:
         day = self.vdb_day.get().strip().replace('-', '').replace('.', '').replace('/', '')
         if day and day != (self.S.get('vdb') or {}).get('day'):
             self._act(lambda: self.c.vdb_set(day=day), None, self._notice, lock=False)
+
+    VDB_NO_CITY = '(도시 없음)'
+
+    def _vdb_city_set(self, _e=None) -> None:
+        name = self.vdb_city.get()
+        city = next((c for c in self._vdb_cities if c.get('name') == name), None)
+        if city is None and name != self.VDB_NO_CITY:
+            return  # 기억한 도시를 다시 고름(목록을 아직 못 받음) — 그대로
+        self._act(lambda: self.c.vdb_city_set(city), None, self._notice, lock=False)
+
+    def _vdb_city_list(self) -> None:
+        """12-17 영상 탭 [도시] 목록(한 번 받으면 끝, 못 받으면 60초 뒤 다시)."""
+        if self._vdb_cities or getattr(self, '_vdb_cities_busy', False) or time.monotonic() < getattr(self, '_vdb_cities_next', 0):
+            return
+        self._vdb_cities_busy = True
+        self._vdb_cities_next = time.monotonic() + 60
+
+        def got(cities):
+            self._vdb_cities_busy = False
+            self._vdb_cities = [c for c in cities or [] if isinstance(c, dict) and c.get('name')]
+            self._render_vdb()
+
+        def fail(_t):
+            self._vdb_cities_busy = False
+        self._act(self.c.vdb_cities, got, fail, lock=False)
 
     def _vdb_names(self) -> None:
         """영상 탭 [등록할 조사자] 목록 = 이 PC 계정 + 서버 조사자 명단(한 번만 받는다 — 못 받으면 계정만)."""

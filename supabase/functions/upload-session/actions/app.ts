@@ -811,21 +811,26 @@ async function withCityHolidays(ctx: AppCtx, res: unknown): Promise<unknown> {
   return { ...r, holidays: h.city ?? h.default, holidays_default: h.default, holidays_city: h.city ?? null };
 }
 
-/** 12-17 도시별 투입 조사자(20261217001400): members = [{id, name, kind}], surveyors_all = 전원(예전 surveyors).
- * 명단이 있으면 surveyors = 현장 명단에 있는 사람만, video_done = 명단 이름만. 없거나 마이그레이션 전이면 예전 그대로. */
-export async function withMembers(ctx: AppCtx, res: unknown): Promise<unknown> {
+/** 12-17 도시별 투입 조사자(20261217001400): members = [{id, name, kind}], surveyors_all = 전원(예전 surveyors). 마이그레이션 전이면 그대로. */
+async function withMembers(ctx: AppCtx, res: unknown): Promise<unknown> {
   const r = res as Record<string, unknown> | null;
   if (!r || typeof r !== 'object' || typeof r.city_id !== 'number') return res;
   const members = await ctx.db.rpc<{ id: number; name: string; kind: string }[]>('city_members_of', { p_city_id: r.city_id }).catch(() => null);
   if (!Array.isArray(members)) return res;
-  const all = (r.surveyors as string[] | undefined) ?? [];
-  if (!members.length) return { ...r, members, surveyors_all: all };
-  const field = new Set(members.filter((m) => m.kind === 'field').map((m) => m.name));
-  const named = new Set(members.map((m) => m.name));
-  return {
-    ...r, members, surveyors_all: all, surveyors: all.filter((n) => field.has(n)),
-    ...(Array.isArray(r.video_done) && { video_done: (r.video_done as string[]).filter((n) => named.has(n)) }),
-  };
+  return { ...r, members, surveyors_all: r.surveyors ?? [] };
+}
+
+/** 12-17 「class="today" 이 요소도 도시별로」(20261217001500 city_day): 제출 줄 사람·제출·영상 완료를 그 도시 그 날 것만.
+ * 사람 = 그날 이 도시에 올린 사람(GPSLog·rst로 정한 upload_city) + 현장 명단(없으면 마지막으로 이 도시에서 일한 사람·어디서도 안 한 사람).
+ * 함수가 없으면(마이그레이션 전) 그대로. */
+async function withCityDay(ctx: AppCtx, cityId: unknown, day: string, res: unknown): Promise<unknown> {
+  const r = res as Record<string, unknown> | null;
+  if (!r || typeof r !== 'object' || typeof cityId !== 'number') return res;
+  const cd = await ctx.db.rpc<{ surveyors: string[]; video_done: string[] }>('city_day', { p_city: cityId, p_day: day }).catch(() => null);
+  if (!cd || !Array.isArray(cd.surveyors)) return res;
+  const shown = new Set(cd.surveyors);
+  const subs = Array.isArray(r.submissions) ? (r.submissions as { name: string }[]).filter((s) => shown.has(s.name)) : r.submissions;
+  return { ...r, surveyors: cd.surveyors, submissions: subs, video_done: cd.video_done };
 }
 
 function memberKindArg(x: unknown): 'field' | 'video' {
@@ -985,7 +990,8 @@ export const APP_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkn
     const args = { p_actor: ctx.name, p_city_id: cityIdArg(body.city_id), p_today: riyadhToday(ctx.now) };
     const polygons = polygonsArg(body.polygons);
     const res = await withVideo(ctx, args.p_today, withNotice(ctx, (async () => stripPlans(await orOld(ctx.db.rpc('app_dashboard_rev', { ...args, p_polygons: polygons }), () => ctx.db.rpc('app_dashboard', args))))()));
-    return withEtag(await withMembers(ctx, await withCityHolidays(ctx, res)), body.etag);
+    const full = await withMembers(ctx, await withCityHolidays(ctx, res));
+    return withEtag(await withCityDay(ctx, (full as { city_id?: unknown })?.city_id, args.p_today, full), body.etag);
   },
   // 12-17 [도시 설정] 「조사자 현황」(관리자 — SQL). id 없으면 추가. 돌려주는 값 = 그 도시 명단 전체.
   city_member_save(ctx, body) {
@@ -1464,7 +1470,14 @@ export const APP_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkn
   submissions_for(ctx, body) {
     const day = requiredDateArg(body.day);
     if (day > riyadhToday(ctx.now)) throw new HttpError(400, 'bad_request');
-    return withVideo(ctx, day, ctx.db.rpc('app_submissions_for', { p_actor: ctx.name, p_day: day }));
+    const res = withVideo(ctx, day, ctx.db.rpc('app_submissions_for', { p_actor: ctx.name, p_day: day }));
+    // 12-17: city_id를 주면 그 도시 그 날 사람(surveyors)·제출·영상만(대시보드 제출 줄과 같은 규칙)
+    return body.city_id == null ? res : res.then(async (r) => withCityDay(ctx, requiredCityId(body.city_id), day, r));
+  },
+  // 12-17 업로더 영상조사DB [도시] 고르기 — 활성 사용자 누구나
+  async cities(ctx) {
+    await ctx.db.rpc('app_me', { p_actor: ctx.name });
+    return { cities: await ctx.db.rpc('city_list', {}) };
   },
   // 65차: 일일 조사 연장 그래프 — from..to(≤ 366일) 날마다 조사자 합. city_id 하나 또는 all:true(모든 도시). 활성 사용자 누구나.
   daily_totals(ctx, body) {

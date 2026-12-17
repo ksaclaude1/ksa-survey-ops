@@ -14,6 +14,7 @@ import { login } from './actions/login.ts';
 import { whoami } from './actions/whoami.ts';
 import { sessions, dayState, dayUnskip } from './actions/session.ts';
 import { complete, onCompleted } from './actions/complete.ts';
+import { detectCity } from './city_detect.ts';
 import { APP_ACTIONS } from './actions/app.ts';
 import { assetChunk, chunkHeaders, installerInfo, MAX_CHUNK_BYTES } from './actions/assets.ts';
 import type { Storage } from './drive.ts';
@@ -280,7 +281,10 @@ export function makeHandler(
               if (!(e instanceof RpcMissing)) throw e; // Codex 2차: DB 오류는 '기록 없음'이 아니다 — 500으로 exe가 다시 complete
               log('upload_city_md5', 'missing');
               return null;
-            })));
+            }),
+            // 12-17 GPSLog·rst 좌표로 그날 도시 — 실패는 기록만(업로드는 그대로)
+            (day, tree) => detectCity(storage, db, name!, `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}`, tree)
+              .catch((e) => log('city_detect', e instanceof Error ? e.message.slice(0, 120) : 'error'))));
         default: {
           // 12-09 긴급(사용자 「한 명만 했는데 왜 자동 받기가 되냐」): 업로더 v48·v49는 새 병합 '완료'를 보면 아직 안 올린 사람의
           // ROMIO\DB\etc.db까지 덮어쓴다(12-08 다섯 명 입력 유실). 그 판에는 병합 상태를 비워 보내 자동 받기 신호를 끊는다

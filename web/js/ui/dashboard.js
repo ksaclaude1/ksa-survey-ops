@@ -337,12 +337,9 @@ function surveyorActions(dash, handlers) {
  *  조사DB 고르기(배지)·[내려받기]가 이 날 기준으로 돈다(고른 사람은 날마다 따로 저장). */
 export function dayView(dash, sub, day) {
   if (day === dash.today) return dash;
-  // 12-17: 도시 명단(dash.members)이 있으면 그 도시 사람만(서버 대시보드와 같은 규칙 — 현장 명단 · 영상은 명단 이름)
-  const roster = dash.members?.length ? dash.members : null;
-  const inField = (n) => !roster || roster.some((m) => m.kind === 'field' && m.name === n);
-  const surveyors = [...new Set([...dash.surveyors, ...sub.submissions.map((s) => s.name).filter(inField)])].sort();
-  const video = (sub.video_done ?? []).filter((n) => !roster || roster.some((m) => m.name === n));
-  return { ...dash, today: day, submissions: sub.submissions, no_plan: sub.no_plan ?? [], surveyors, video_done: video };
+  // 12-17: 새 서버는 그 도시 그 날 사람(surveyors)·제출·영상을 도시별로 준다(city_day). 옛 서버면 예전처럼 합친다.
+  const surveyors = Array.isArray(sub.surveyors) ? sub.surveyors : [...new Set([...dash.surveyors, ...sub.submissions.map((s) => s.name)])].sort();
+  return { ...dash, today: day, submissions: sub.submissions, no_plan: sub.no_plan ?? [], surveyors, video_done: sub.video_done ?? [] };
 }
 
 /** 101차: 제출 줄 배지들. 102차(사용자 「다른 날 db도 다운 받을 수 있게」): 지난 날도 고르기 배지(69차). view = dayView. */
@@ -366,6 +363,14 @@ export function videoOnlyNames(view) {
   return [...new Set(view.video_done ?? [])].filter((n) => !shown.has(n)).sort();
 }
 
+/** 12-17: 제출 줄의 끝 날 — 진행률 100.0%인 도시는 마지막으로 조사한 날(daily 가장 늦은 날), 아니면 오늘. */
+export function stopDay(dash) {
+  const { done_m, total_m } = combinedKpi(dash.boundaries.filter((b) => b.kind !== 'main'), dash.boundaries.filter((b) => b.kind === 'main'), dash.total_m, dash.total_src);
+  if (pct(done_m, total_m) !== '100.0%') return dash.today;
+  const last = (dash.daily ?? []).reduce((m, d) => (d.day > m ? d.day : m), '');
+  return last && last < dash.today ? last : dash.today;
+}
+
 // 101차(사용자 「오늘 제출을 날짜 변경해서 이전 현황도 볼 수 있게」): 제목 옆 ◀ 날짜 ▶. 지난 날은 배지만(올리기·내려받기 줄은 오늘만).
 // 날짜 입력은 한 번만 만든다(doneSection 리뷰 I3와 같은 이유 — 키보드로 치는 중 change마다 다시 만들면 입력이 사라진다).
 function todaySection(dash, handlers) {
@@ -375,17 +380,19 @@ function todaySection(dash, handlers) {
   input.type = 'date';
   input.id = 'sub-date';
   input.min = FIRST_DAY;
-  input.max = dash.today;
+  // 12-17 「100%인 도시는 마지막 날짜에 멈춰있게」: 끝(top) = 오늘, 다 끝난 도시는 마지막 조사한 날
+  const top = stopDay(dash);
+  input.max = top;
   input.setAttribute('aria-label', '제출 날짜 고르기');
-  const cur = () => (subDay && subDay < dash.today ? subDay : dash.today);
+  const cur = () => (subDay && subDay < top ? subDay : top);
   const pick = (d) => {
-    subDay = !d || d >= dash.today ? null : d;
+    subDay = !d || d >= top ? null : d;
     input.value = cur();
     paint();
   };
   input.addEventListener('change', () => {
-    if (input.value && !pickableDay(input.value, dash.today)) return; // 아직 치는 중
-    subDay = !input.value || input.value >= dash.today ? null : input.value;
+    if (input.value && !pickableDay(input.value, top)) return; // 아직 치는 중
+    subDay = !input.value || input.value >= top ? null : input.value;
     paint();
   });
   const prev = button('이전 날', () => pick(shiftDay(cur(), -1)), 'btn sm');
@@ -451,7 +458,7 @@ function todaySection(dash, handlers) {
     lab.textContent = isToday ? `오늘 제출 (${koreanMD(day)})` : `제출 (${koreanMD(day)})`;
     if (document.activeElement !== input) input.value = day;
     prev.disabled = day <= FIRST_DAY;
-    next.disabled = isToday;
+    next.disabled = day >= top;
     if (isToday) {
       showDay(dash);
       return pills.replaceChildren(...submissionPills(dash));
@@ -461,7 +468,7 @@ function todaySection(dash, handlers) {
     const dl = nav.querySelector('.dl-menu'); // 그 날 제출을 받기 전엔 [조사 DB 내려받기]도 숨김(오늘 고른 사람으로 받지 않게)
     if (dl) dl.hidden = true;
     pills.replaceChildren(el('span', 'lab', '불러오는 중'));
-    call('submissions_for', { day }, { key: `submissions_for:${day}` }).then((res) => {
+    call('submissions_for', { day, city_id: dash.city_id }, { key: `submissions_for:${dash.city_id}:${day}` }).then((res) => {
       if (my !== seq || !pills.isConnected) return;
       const view = dayView(dash, res, day);
       showDay(view);

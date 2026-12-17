@@ -1,7 +1,7 @@
 // Plan 4 T9: 일일 조사 완료 현황·마지막 계산 줄·[다시 계산] 날짜 막기의 순수 함수만 — DOM은 e2e.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { doneSummary, lastRunLine, recomputeBlock, computeErrorText, runStale, STALE_RUN_TEXT, inDashWindow, exportLine, uploadButtonLabel, surveyorTarget, etcState, etcChunks, fetchEtc, todayMissing, dayView } from './dashboard.js';
+import { doneSummary, lastRunLine, recomputeBlock, computeErrorText, runStale, STALE_RUN_TEXT, inDashWindow, exportLine, uploadButtonLabel, surveyorTarget, etcState, etcChunks, fetchEtc, todayMissing, dayView, stopDay } from './dashboard.js';
 
 const base = {
   daily_done: [
@@ -315,4 +315,18 @@ test('156차 todayMissing: 영상조사DB를 올린 사람(video_done)은 안 �
   const dash = { surveyors: ['가', '나', '다'], submissions: [{ name: '가', state: '완료' }], no_plan: [], video_done: ['나'] };
   assert.deepEqual(todayMissing(dash), ['다']);
   assert.deepEqual(todayMissing({ ...dash, video_done: undefined }), ['나', '다']); // 옛 응답(video_done 없음)
+});
+
+test('12-17 stopDay: 100.0%인 도시는 마지막 조사한 날에 멈춤, 아니면 오늘', () => {
+  const d = (status) => ({ today: '2026-12-17', total_m: null, total_src: null, daily: [{ day: '2026-12-10', name: 'A', km: 1 }, { day: '2026-12-12', name: 'B', km: 1 }],
+    boundaries: [{ bid: 'A1', kind: 'alley', length_m: 100, status, done_m: 0 }] });
+  assert.equal(stopDay(d('완료')), '2026-12-12');
+  assert.equal(stopDay(d('진행중')), '2026-12-17');
+  assert.equal(stopDay({ ...d('완료'), daily: [] }), '2026-12-17');
+});
+
+test('12-17 dayView: 새 서버가 준 그 도시 사람(surveyors)을 그대로', () => {
+  const dash = { today: '2026-12-17', surveyors: ['A', 'B'], submissions: [] };
+  assert.deepEqual(dayView(dash, { submissions: [{ name: 'C' }], surveyors: ['C'] }, '2026-12-16').surveyors, ['C']);
+  assert.deepEqual(dayView(dash, { submissions: [{ name: 'C' }] }, '2026-12-16').surveyors, ['A', 'B', 'C']); // 옛 서버
 });

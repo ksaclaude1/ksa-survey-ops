@@ -110,8 +110,8 @@ def _size(n: int) -> str:
 class VideoBroker:
     """run_job이 부르는 sessions·complete만 영상 액션으로 바꾼다."""
 
-    def __init__(self, broker: Broker, label: str):
-        self._b, self.label = broker, label
+    def __init__(self, broker: Broker, label: str, city_id: int | None = None):
+        self._b, self.label, self.city_id = broker, label, city_id
 
     def __getattr__(self, name):
         return getattr(self._b, name)
@@ -120,11 +120,14 @@ class VideoBroker:
         return self._b._post({'action': 'video_sessions', 'day': day, 'label': self.label, 'files': files})['results']
 
     def complete(self, day: str, files: list[dict], link_md5: str | None, skipped: bool, edit: bool = False) -> dict:
-        return self._b._post({'action': 'video_complete', 'day': day, 'label': self.label, 'files': files})
+        body = {'action': 'video_complete', 'day': day, 'label': self.label, 'files': files}
+        if self.city_id:  # 12-17 고른 도시(옛 서버는 모르는 칸을 무시)
+            body['city_id'] = self.city_id
+        return self._b._post(body)
 
 
 def upload_db(broker: Broker, state_dir: str, day: str, label: str, path: str, rules: dict,
-              keys: set[str] | None = None) -> tuple[Job | None, int]:
+              keys: set[str] | None = None, city_id: int | None = None) -> tuple[Job | None, int]:
     """한 폴더를 올린다 → (job — 올릴 게 없으면 None, 건너뛴 파일 수). job.state 'done'이면 끝, 아니면 멈춘 이유(failed·pending).
     keys = 고른 것(collect_sel) — None이면 최신 날짜 기본 선택."""
     items, dropped = collect_sel(path, default_keys(candidates(path)) if keys is None else keys, rules)
@@ -133,4 +136,4 @@ def upload_db(broker: Broker, state_dir: str, day: str, label: str, path: str, r
     sd = os.path.join(state_dir, 'video', f'{day}_{label}')
     os.makedirs(sd, exist_ok=True)
     job = stage(day, items, None, sd)
-    return run_settled(job, VideoBroker(broker, label), sd), len(dropped)
+    return run_settled(job, VideoBroker(broker, label, city_id), sd), len(dropped)
