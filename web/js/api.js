@@ -126,7 +126,7 @@ export const WRITE_ACTIONS = new Set([
   'skip_today', 'skip_today_for', 'day_unskip_for', 'assign_apply', 'assign_undo',
   'boundaries_upsert', 'boundaries_add_only', 'boundaries_overwrite', 'boundaries_delete', 'boundaries_attr_length', 'import_trash_old',
   'boundary_delete', 'boundary_delete_kind', 'boundary_rename', 'link_overwrite', 'len_map_set',
-  'city_create', 'city_rename', 'city_delete', 'city_set_total', 'city_set_period', 'city_set_main_calc', 'city_set_main_road_k', 'city_set_sheet_tab', 'city_set_video_sheet', 'city_video_sheet_sync',
+  'city_create', 'city_rename', 'city_delete', 'city_set_total', 'city_set_period', 'city_set_main_calc', 'city_set_main_road_k', 'city_set_sheet_tab', 'city_set_video_sheet', 'city_video_sheet_sync', 'city_member_save', 'city_member_delete',
   'sheet_id_set', 'sheet_import', 'sheet_city_boundaries', 'sheet_city_users', 'sheet_city_inactive',
   'compute_request', 'network_ksa_finish', 'etc_import_merge', 'etc_merge_request',
   'control_info_par_set', 'control_info_set_ammana', 'control_info_request',

@@ -751,10 +751,10 @@ async function start(loginName) {
 // [+ 도시]·[바운더리 다시 가져오기] → 가져오기 대화상자(document.body에 붙어 60초 재렌더와 무관). 닫을 때 그 도시로 다시 불러온다.
 onAddCityClick(() => openCityImport({ cities: current.cities, onDone: selectCity }));
 onReimportClick(() => openReimport(current, selectCity));
-onSheetCityClick(() => openSheetCity({ cities: current.cities, surveyors: current.surveyors, sheetId: current.sheet_id, onDone: selectCity }));
+onSheetCityClick(() => openSheetCity({ cities: current.cities, surveyors: current.surveyors_all ?? current.surveyors, sheetId: current.sheet_id, onDone: selectCity }));
 onSheetImportClick(() => {
   const city = current.cities.find((c) => c.id === current.city_id);
-  openSheetImport({ city, sheetImportedAt: current.sheet_imported_at, boundaries: current.boundaries, surveyors: current.surveyors, onDone: refresh });
+  openSheetImport({ city, sheetImportedAt: current.sheet_imported_at, boundaries: current.boundaries, surveyors: current.surveyors_all ?? current.surveyors, onDone: refresh });
 });
 // Task 21: 사용자 관리·설정 — 둘 다 document.body에 붙는 대화상자(위 onSheetImportClick과 같은 이유), 저장
 // 성공 뒤엔 자기가 REFRESH_EVENT를 쏘아 아래 리스너가 돌린다(열 때 넘긴 current를 직접 고치지 않는다).

@@ -337,8 +337,12 @@ function surveyorActions(dash, handlers) {
  *  조사DB 고르기(배지)·[내려받기]가 이 날 기준으로 돈다(고른 사람은 날마다 따로 저장). */
 export function dayView(dash, sub, day) {
   if (day === dash.today) return dash;
-  const surveyors = [...new Set([...dash.surveyors, ...sub.submissions.map((s) => s.name)])].sort();
-  return { ...dash, today: day, submissions: sub.submissions, no_plan: sub.no_plan ?? [], surveyors, video_done: sub.video_done ?? [] };
+  // 12-17: 도시 명단(dash.members)이 있으면 그 도시 사람만(서버 대시보드와 같은 규칙 — 현장 명단 · 영상은 명단 이름)
+  const roster = dash.members?.length ? dash.members : null;
+  const inField = (n) => !roster || roster.some((m) => m.kind === 'field' && m.name === n);
+  const surveyors = [...new Set([...dash.surveyors, ...sub.submissions.map((s) => s.name).filter(inField)])].sort();
+  const video = (sub.video_done ?? []).filter((n) => !roster || roster.some((m) => m.name === n));
+  return { ...dash, today: day, submissions: sub.submissions, no_plan: sub.no_plan ?? [], surveyors, video_done: video };
 }
 
 /** 101차: 제출 줄 배지들. 102차(사용자 「다른 날 db도 다운 받을 수 있게」): 지난 날도 고르기 배지(69차). view = dayView. */

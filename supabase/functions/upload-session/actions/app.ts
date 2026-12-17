@@ -811,6 +811,28 @@ async function withCityHolidays(ctx: AppCtx, res: unknown): Promise<unknown> {
   return { ...r, holidays: h.city ?? h.default, holidays_default: h.default, holidays_city: h.city ?? null };
 }
 
+/** 12-17 도시별 투입 조사자(20261217001400): members = [{id, name, kind}], surveyors_all = 전원(예전 surveyors).
+ * 명단이 있으면 surveyors = 현장 명단에 있는 사람만, video_done = 명단 이름만. 없거나 마이그레이션 전이면 예전 그대로. */
+export async function withMembers(ctx: AppCtx, res: unknown): Promise<unknown> {
+  const r = res as Record<string, unknown> | null;
+  if (!r || typeof r !== 'object' || typeof r.city_id !== 'number') return res;
+  const members = await ctx.db.rpc<{ id: number; name: string; kind: string }[]>('city_members_of', { p_city_id: r.city_id }).catch(() => null);
+  if (!Array.isArray(members)) return res;
+  const all = (r.surveyors as string[] | undefined) ?? [];
+  if (!members.length) return { ...r, members, surveyors_all: all };
+  const field = new Set(members.filter((m) => m.kind === 'field').map((m) => m.name));
+  const named = new Set(members.map((m) => m.name));
+  return {
+    ...r, members, surveyors_all: all, surveyors: all.filter((n) => field.has(n)),
+    ...(Array.isArray(r.video_done) && { video_done: (r.video_done as string[]).filter((n) => named.has(n)) }),
+  };
+}
+
+function memberKindArg(x: unknown): 'field' | 'video' {
+  if (x !== 'field' && x !== 'video') throw new HttpError(400, 'bad_request');
+  return x;
+}
+
 /** 대시보드·전체 응답에 붙이는 최신 공지 한 줄(새 글 표시) — 마이그레이션 전이거나 실패해도 화면은 그대로(null). */
 async function withNotice<T>(ctx: AppCtx, p: Promise<T>): Promise<T> {
   const [res, latest] = await Promise.all([p, ctx.db.rpc('app_notice_latest', { p_actor: ctx.name }).catch(() => null)]);
@@ -963,7 +985,19 @@ export const APP_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkn
     const args = { p_actor: ctx.name, p_city_id: cityIdArg(body.city_id), p_today: riyadhToday(ctx.now) };
     const polygons = polygonsArg(body.polygons);
     const res = await withVideo(ctx, args.p_today, withNotice(ctx, (async () => stripPlans(await orOld(ctx.db.rpc('app_dashboard_rev', { ...args, p_polygons: polygons }), () => ctx.db.rpc('app_dashboard', args))))()));
-    return withEtag(await withCityHolidays(ctx, res), body.etag);
+    return withEtag(await withMembers(ctx, await withCityHolidays(ctx, res)), body.etag);
+  },
+  // 12-17 [도시 설정] 「조사자 현황」(관리자 — SQL). id 없으면 추가. 돌려주는 값 = 그 도시 명단 전체.
+  city_member_save(ctx, body) {
+    const id = body.id ?? null;
+    if (id !== null && (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)) throw new HttpError(400, 'bad_request');
+    if (typeof body.name !== 'string') throw new HttpError(400, 'bad_request');
+    return ctx.db.rpc('app_city_member_save', { p_actor: ctx.name, p_city: requiredCityId(body.city_id), p_id: id, p_name: body.name, p_kind: memberKindArg(body.kind) });
+  },
+  city_member_delete(ctx, body) {
+    const id = body.id;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'bad_request');
+    return ctx.db.rpc('app_city_member_delete', { p_actor: ctx.name, p_city: requiredCityId(body.city_id), p_id: id });
   },
   // 12-13 관리자: 도시 휴무 저장(value null = 기본 따르기). 모양 규칙은 settings_set 'holidays'와 같다.
   city_holidays_set(ctx, body) {

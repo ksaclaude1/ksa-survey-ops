@@ -70,7 +70,7 @@ export function openCitySettings(dash) {
   head.append(title, button('닫기', () => dlg.close()));
 
   const body = el('div', 'dlg-body dlg-step');
-  body.append(renameSection(), periodSection(), totalSection(), alleyLengthSection(), sheetTabSection(), videoSheetSection(), controlAmmanaSection(), networkSection(), linkCompactSection(), mainCalcSection(), deleteSection());
+  body.append(renameSection(), periodSection(), totalSection(), membersSection(), alleyLengthSection(), sheetTabSection(), videoSheetSection(), controlAmmanaSection(), networkSection(), linkCompactSection(), mainCalcSection(), deleteSection());
   dlg.append(head, body);
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);
@@ -406,6 +406,86 @@ export function openCitySettings(dash) {
       document.body.append(d);
       d.showModal();
     });
+  }
+
+  // 12-17 「도시별로 투입 조사자를 지정 … 현장 조사, 영상 조사로 나눠서」: 명단이 있으면 대시보드 조사자 목록이 현장 명단만.
+  // 현장 = 조사자 계정만(서버가 본다), 영상 = 계정 없는 이름도. 저장·삭제 응답(그 도시 명단 전체)으로 표를 다시 그린다.
+  function membersSection() {
+    const sec = el('section', 'dlg-step');
+    const msg = msgLine();
+    const say = (text, ok = false) => {
+      msg.className = ok ? 'lab' : 'dlg-msg';
+      msg.textContent = text;
+    };
+    const errText = (e) => apiErrorText(e, {
+      forbidden: '관리자만 할 수 있습니다', not_found: '도시나 그 줄을 찾을 수 없습니다', conflict: '이 도시에 이미 있는 이름입니다',
+      bad_request: '현장 조사는 사용자 목록의 조사자만 넣을 수 있습니다', fallback: '저장하지 못했습니다',
+    });
+    sec.append(el('h3', null, '조사자 현황'));
+    if (!Array.isArray(dash.members)) {
+      sec.append(el('p', 'lab', '서버(upload-session) 배포 뒤에 쓸 수 있습니다'));
+      return sec;
+    }
+    const KINDS = [['field', '현장 조사'], ['video', '영상 조사']];
+    const kindSelect = (value) => {
+      const s = el('select');
+      for (const [v, t] of KINDS) s.append(new Option(t, v, false, v === value));
+      return s;
+    };
+    const list = el('datalist');
+    list.id = 'city-members-names';
+    for (const n of dash.surveyors_all ?? []) list.append(new Option(n, n));
+    const table = el('div', 'city-members');
+    const run = async (action, body, done) => {
+      say('');
+      try {
+        draw(await call(action, { city_id: city.id, ...body }, { key: action }));
+        say(done, true);
+      } catch (e) {
+        say(errText(e));
+      }
+    };
+    const row = (m) => {
+      const r = el('div', 'dlg-actions');
+      const name = el('input');
+      name.type = 'text';
+      name.value = m.name;
+      name.maxLength = 30;
+      name.setAttribute('list', list.id);
+      name.setAttribute('aria-label', '이름');
+      const kind = kindSelect(m.kind);
+      kind.setAttribute('aria-label', '구분');
+      r.append(name, kind,
+        button('저장', () => run('city_member_save', { id: m.id, name: name.value, kind: kind.value }, `${name.value.trim()} 저장했습니다`), 'btn'),
+        button('삭제', () => run('city_member_delete', { id: m.id }, `${m.name} 뺐습니다`), 'btn'));
+      return r;
+    };
+    function draw(members) {
+      const field = members.filter((m) => m.kind === 'field').length;
+      table.replaceChildren(
+        el('p', 'lab', members.length
+          ? `현장 ${field}명 · 영상 ${members.length - field}명 — 대시보드 조사자 목록은 현장 명단만 보입니다`
+          : '명단이 비어 있으면 모든 조사자가 보입니다'),
+        ...members.map(row));
+    }
+    const addName = el('input');
+    addName.type = 'text';
+    addName.maxLength = 30;
+    addName.placeholder = '이름(고르거나 직접 입력)';
+    addName.setAttribute('list', list.id);
+    addName.setAttribute('aria-label', '추가할 이름');
+    const addKind = kindSelect('field');
+    addKind.setAttribute('aria-label', '추가할 구분');
+    const add = el('div', 'dlg-actions');
+    add.append(addName, addKind, button('추가', () => {
+      if (!addName.value.trim()) return say('이름을 넣어 주세요');
+      return run('city_member_save', { name: addName.value, kind: addKind.value }, `${addName.value.trim()} 추가했습니다`).then(() => {
+        if (msg.className === 'lab') addName.value = '';
+      });
+    }, 'btn primary'));
+    draw(dash.members);
+    sec.append(list, table, add, msg);
+    return sec;
   }
 
   // 174차: 영상조사 관리시트 탭 주소 — 영상조사DB 업로드가 끝날 때마다 이 탭의 `완료` 줄로 영상 조사 현황을 맞춘다.
