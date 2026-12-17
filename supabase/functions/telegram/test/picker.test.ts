@@ -287,7 +287,7 @@ test('12-16 /명령: 기본(/iwizard·/n1 — AI 없이 버튼), 저장·목록�
   await say(ADMIN, '/올려');
   assert.match(lastText(), /^iWizard 업로드 요청/);
   await say(ADMIN, '/도움말');
-  assert.match(lastText(), /\/iwizard — [\s\S]*내가 저장한 명령:\n\/어제 — 어제 계산 결과 알려줘\n\/올려 — \/iwizard$/);
+  assert.match(lastText(), /^📖 AI agents 비서 — 명령 전체[\s\S]*\/iwizard ⭐ — [\s\S]*\/받는폴더 [\s\S]*\/logout [\s\S]*내가 저장한 명령:\n\/어제 — 어제 계산 결과 알려줘\n\/올려 — \/iwizard$/);
   await say(SURV, '/어제'); // 저장은 사람마다
   assert.equal(asked.at(-1), '어제');
   await say(ADMIN, '/삭제 어제');

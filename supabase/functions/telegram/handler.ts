@@ -26,12 +26,48 @@ export type Brain = (ctx: { user: BotUser; history: Turn[]; text: string }) => P
 export type RunCommand = (user: BotUser, tool: string, args: Record<string, unknown>, chat?: number) => Promise<string>;
 const PICK_CMD: Record<string, string> = { iwizard: 'iwizard_request', merge: 'etc_merge_request', '병합': 'etc_merge_request', n1: 'n1_request', weekly: 'weekly_shot', '위클리': 'weekly_shot',
   '받기': 'pc_get', get: 'pc_get', pc: 'pc_get', '올리기': 'pc_upload', upload: 'pc_upload' };
+// /도움말 — 명령이 늘면 여기에도 적는다(12-17 사용자 「'/' 명령어 전부 '/도움말'에 자세하게」)
+export const HELP = [
+  '📖 AI agents 비서 — 명령 전체',
+  '명령 없이 그냥 물어봐도 됩니다(예: 오늘 현황 알려줘 · 제다 진행률은? · 어제 계산 실패 있어?). 단톡방에서는 @봇이름 또는 /로 시작하거나 봇 글에 답장.',
+  '',
+  '━ 요청 (버튼으로 날짜·대상을 고르고 [요청]) ━',
+  '/iwizard ⭐ — iWizard 업로드 요청. 날짜 ◀▶, 올릴 조사자·영상조사DB 체크 → 회사 랩탑이 받아 올리고 SHP 추출. 단계·완료(로그 파일 포함)를 이 방으로 알림',
+  '/merge (= /병합) ⭐ — ETC 병합 요청. 날짜 고르기(그날 올린 사람 전원 병합). 끝나면 완료 알림',
+  '/n1 ⭐ — N1 업로드 요청. 날짜 고르기 → 요청 받는 업로더 PC가 올림. 시작·완료(로그 파일) 알림',
+  '/weekly (= /위클리) — 위클리 지도 캡처를 사진으로. 날짜·도시·메인도로/골목길 고르기(1~2분 뒤 사진)',
+  '/받기 (= /get, /pc) — ETC 병합본·통제정보·iWizard SHP(YYYYMMDD_survey_Data.zip)·위클리 캡처 받기.',
+  '   · [💬 이 채팅으로] = 이 방에 파일로(50MB 넘으면 PC로)',
+  '   · [🖥 PC로] = 업로더가 받음 — [업로더 폴더(항목별)]: 받는 곳\\ETC · \\통제정보 · \\SHP · \\위클리 / [📁 저장한 폴더]: 그 폴더 바로 밑',
+  '   · /받기 D:\\보고서 = 이번만 그 폴더로. 관리자는 받을 PC(다른 사람)도 고를 수 있음',
+  '/받는폴더 D:\\경로 — PC로 받을 때 고를 내 폴더 저장(한 개). /받는폴더 = 보기 · /받는폴더 지우기 = 지움',
+  '/올리기 (= /upload) — 내 PC 업로더가 그날 조사DB 올리기(14일 안, 본인 PC만). 올리기와 그 매일 계산이 끝나면 한 번에 알림',
+  '',
+  '━ 확인 ━',
+  '/status (= /현황) — 오늘 현황 정리(조사DB 제출·계산·병합·iWizard)',
+  '/start · /id — 내 텔레그램 ID와 연결 방법',
+  '',
+  '━ 자주 쓰는 말 저장 ━',
+  '/저장 이름 내용 — 예: /저장 어제 어제 계산 결과랑 실패 있는지 알려줘 → 이후 /어제 로 바로(30개까지, 이름은 띄어쓰기 없이 20자)',
+  '/삭제 이름 — 저장한 명령 지우기',
+  '/도움말 (= /help, /목록) — 이 목록',
+  '',
+  '━ 연결 ━',
+  '연결: 웹 [텔레그램 연결] → [시작] 한 번(또는 1:1에 「이름 PIN」 한 줄)',
+  '/logout (= /로그아웃) — 이 텔레그램 계정 연결 끊기(1:1 대화방에서)',
+  '',
+  '━ 말로 하는 명령(⭐, 실행 전에 「예/아니오」로 확인) ━',
+  '「어제 계산 다시 돌려」 = 매일 계산 다시(끝나면 알림) · 「N1 요청 취소」 · 「iWizard 요청 취소」(업로드 시작 전까지)',
+  '',
+  '━ 알림 ━',
+  '⚠️ 확인이 필요합니다 = 같은 문제는 한 번만 옵니다. [확인]을 누르면 처리 완료로 표시(관리자). 기록은 웹 [설정] 「문제 기록」',
+].join('\n');
 // 위클리 캡처는 등록된 사람 누구나(읽기만 — 데이터를 안 바꾼다), 나머지는 [명령 가능]만
 const allowed = (user: BotUser, tool: string) => (user.guest ? tool === 'weekly_shot' : ['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) || user.can_command);
 // 버튼 글을 그리는 데 필요한 것: 위클리·PC로 받기 = 도시 목록, 나머지 = 그날 iWizard 후보
 const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) ? 'cities' : 'cands');
 
-const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'status', '현황', ...Object.keys(PICK_CMD)]);
+export const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'status', '현황', ...Object.keys(PICK_CMD)]);
 /** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
 export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
   cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date };
@@ -214,10 +250,12 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     }
     if (cmd === 'help' || cmd === '도움말' || cmd === '목록') {
       const mine = await db.rpc<{ name: string; body: string }[]>('bot_shortcut_list', { p_owner: user.name });
+      // 12-17 사용자 「'/' 명령어 전부 '/도움말'에 자세하게 적어줘」
       return void (await reply([
-        '기본 명령(AI 없이 바로):', '/iwizard — iWizard 업로드 요청(날짜·조사자 고르기)', '/merge — ETC 병합 요청', '/n1 — N1 업로드 요청',
-        '/weekly — 위클리 지도 캡처(사진으로)', '/받기 — ETC 병합본·통제정보·SHP·위클리를 이 채팅으로 또는 PC(업로더 폴더·저장한 폴더)로', '/받는폴더 D:\\경로 — PC로 받을 때 고를 내 폴더 저장', '/올리기 — 내 PC 업로더가 그날 조사DB 올리기', '/status — 오늘 현황', '', '저장: /저장 이름 내용   (예: /저장 어제 어제 계산 결과랑 실패 있는지 알려줘)', '지우기: /삭제 이름', '',
-        mine.length ? '내가 저장한 명령:' : '저장한 명령 없음', ...mine.map((s) => `/${s.name} — ${s.body}`),
+        HELP,
+        ...(user.can_command ? [] : ['', '※ ⭐ 표시 명령은 [명령 가능]인 관리자만 됩니다.']),
+        '',
+        mine.length ? '📌 내가 저장한 명령:' : '📌 저장한 명령 없음', ...mine.map((s) => `/${s.name} — ${s.body}`),
       ].join('\n')));
     }
     if (user.guest && (cmd === '저장' || cmd === '삭제')) return void (await reply('명령 저장은 등록된 사람만 됩니다(/start로 ID를 받아 관리자에게).'));
