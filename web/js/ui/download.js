@@ -60,7 +60,9 @@ export function downloadMenu(dash) {
 // 목록·토큰은 shp_list(서버), 파일은 브라우저가 Drive에서 바로(Supabase 전송량 안 씀). 덜 올라간 결과(자리표시·.shp 짝 빠짐)는 받지 않는다.
 const shp = { day: null, busy: false, msg: '' };
 
-export const shpZipName = (day) => `${String(day).replaceAll('-', '')}_SHP.zip`;
+// 12-17 사용자 「20261217_survey_Data.zip 이 포맷으로 … 바로 이 포맷으로 내려받기」: 실행기 v21부터 Drive에 이 zip 하나 — 그대로 받는다.
+// 옛 날짜(낱개 파일)는 브라우저가 같은 이름의 zip으로 묶는다.
+export const shpZipName = (day) => `${String(day).replaceAll('-', '')}_survey_Data.zip`;
 
 /** shp_list 결과 → 못 받는 이유(받을 수 있으면 null). */
 export function shpProblem(list) {
@@ -112,7 +114,8 @@ export async function runShp(dash, day, deps = {}) {
       else {
         step('zip 만드는 중');
         const name = shpZipName(day);
-        await d.save(null, name, zipStore(list.files.map((f) => ({ name: f.path, data: got.get(f.path) }))), 'application/zip');
+        const ready = list.files.length === 1 && list.files[0].path === name; // 서버가 준 zip 그대로
+        await d.save(null, name, ready ? got.get(name) : zipStore(list.files.map((f) => ({ name: f.path, data: got.get(f.path) }))), 'application/zip');
         const skipped = list.skipped_names?.length ? ` · 이름 때문에 뺀 파일 ${list.skipped_names.length}개: ${list.skipped_names.join(', ')}` : '';
         await d.note('내려받았습니다', `${name} — 파일 ${list.files.length}개${skipped}`);
       }
@@ -147,7 +150,7 @@ function openShpDialog(dash) {
   date.addEventListener('input', () => (go.disabled = !date.value));
   const row = el('div', 'dl-row');
   row.append(date, go);
-  body.append(row, el('p', 'dl-hint', 'iWizard에서 추출해 Drive에 올린 그날 SHP 결과(.shp·.shx·.dbf·.prj·.cpg 등)를 폴더 구조 그대로 ZIP 하나로 받습니다'));
+  body.append(row, el('p', 'dl-hint', 'iWizard에서 추출해 Drive에 올린 그날 SHP 결과를 YYYYMMDD_survey_Data.zip 하나로 받습니다'));
   dlg.append(head, body);
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);

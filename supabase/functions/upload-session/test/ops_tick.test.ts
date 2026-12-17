@@ -32,8 +32,9 @@ test('12-17 문제 기록: 관리자 텔레그램으로, 30분 안 같은 것은
   const list = ((await pg.query(`select app_errors_get('관리') as v`))[0] as { v: Row[] }).v;
   assert.equal(list.length, 2);
   await pg.query(`select app_errors_resolve('관리', $1)`, [a]);
-  await rep('etc.db가 잠겨 있습니다 — ROMIO를 닫고 다시'); // 푼 뒤 또 나면 새 기록
-  assert.equal(((await pg.query(`select count(*)::int as n from app_errors`))[0] as { n: number }).n, 3);
+  await rep('etc.db가 잠겨 있습니다 — ROMIO를 닫고 다시'); // 12-17 사용자 「확인 누르면 2번 이상 같은 알림 보내지마」: 푼 뒤에도 횟수만
+  assert.equal(((await pg.query(`select count(*)::int as n from app_errors`))[0] as { n: number }).n, 2);
+  assert.equal(((await pg.query(`select count(*)::int as n from bot_outbox`))[0] as { n: number }).n, 2);
 });
 
 test('12-17 알림 보내기: 꺼낸 글은 3분 뒤 다시, 보낸 것만 지움, 6번 실패면 버리고 문제 기록', async (t) => {

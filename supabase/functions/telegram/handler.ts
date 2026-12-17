@@ -35,7 +35,7 @@ const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장',
 /** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
 export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
   cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date };
-type Callback = { id: string; from: TgUser; data?: string; message?: { message_id: number; chat: { id: number; type: string } } };
+type Callback = { id: string; from: TgUser; data?: string; message?: { message_id: number; chat: { id: number; type: string }; text?: string } };
 
 const YES = new Set(['예', '네', '응', 'ㅇㅇ', 'ㅇ', 'yes', 'y', 'ok', '확인', '실행', '좋아']);
 const NO = new Set(['아니오', '아니요', '아니', '노', 'no', 'n', '취소', 'ㄴㄴ']);
@@ -280,6 +280,14 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
   async function button(cq: Callback): Promise<void> {
     const ans = (t?: string) => answerButton(env, fetchFn, log, cq.id, t);
     const chatId = cq.message!.chat.id, msg = cq.message!.message_id, key = `${chatId}:${cq.from.id}`;
+    // 12-17 문제 알림 [확인](20261217001300) — 풀었음 표시, 버튼 없애고 누가 확인했는지
+    const err = /^e:(\d{1,18})$/.exec(cq.data ?? '');
+    if (err) {
+      const who = await db.rpc<string | null>('bot_error_resolve', { p_id: Number(err[1]), p_tg: String(cq.from.id) });
+      if (!who) return void (await ans('관리자만 확인할 수 있습니다'));
+      await editButtons(env, fetchFn, log, chatId, msg, `${cq.message!.text ?? `기록 #${err[1]}`}\n✅ ${who}님이 확인함`, null);
+      return void (await ans('확인했습니다'));
+    }
     const p = await db.rpc<Pending | null>('bot_pending_peek', { p_chat: key });
     if (!p || p.args.msg !== msg || !PICK_TOOLS.has(p.tool)) return void (await ans('끝난 요청이거나, 요청한 사람만 고를 수 있습니다'));
     const user = await whoIs(cq.from, cq.message!.chat);

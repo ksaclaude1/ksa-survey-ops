@@ -196,6 +196,9 @@ def _pc_fetch(broker, job: dict, root: str) -> str:
         dest = base or root
         os.makedirs(dest, exist_ok=True)
         n = _pc_pull(listing, lambda: broker.shp_list(ymd), dest, str(jid))
+        zip_path = f'{ymd}_survey_Data.zip'  # 12-17: 서버가 zip 하나만 주면(실행기 v21~) 받는 곳 바로 밑 그 파일
+        if [f['path'] for f in listing['files']] == [zip_path]:
+            return os.path.join(dest, zip_path)
         return f'{os.path.join(dest, f"{ymd}_SHP")} ({n}개)' + (' ⚠ 빠진 짝 파일 있음' if listing.get('incomplete') else '')
     if kind == 'weekly':
         files = broker.pc_job_files(jid)

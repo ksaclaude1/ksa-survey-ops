@@ -124,7 +124,10 @@ export function shpIncomplete(rels: string[]): string[] {
   return out.sort();
 }
 
-export type ShpList = Omit<DownloadList, 'excluded'> & { incomplete: string[] };
+/** 'YYYYMMDD' → 'YYYYMMDD_survey_Data.zip' (실행기 ci/iwizard_shp.py zip_name과 같다) */
+export const shpZipName = (day: string) => `${day}_survey_Data.zip`;
+
+export type ShpList =Omit<DownloadList, 'excluded'> & { incomplete: string[] };
 
 // 169차 shp_list(사용자 「관리 페이지 조사 DB 옆에 iWizard 추출 SHP 결과물 다운로드」): 그날 Drive 조사DB/shp/YYYYMMDD 밑 전부
 // (하위 폴더 구조 그대로 → 'YYYYMMDD_SHP/{rel}'). 관리자만(download_list와 같은 규칙). 파일은 브라우저가 이 접근 토큰으로 Drive에서
@@ -144,6 +147,13 @@ export async function shpList(storage: Storage, db: Db, actor: string, day: stri
     }, files, skippedNames);
   }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // 12-17 사용자 「shp 올릴 때 20261217_survey_Data.zip 이 포맷으로 업로드 해서 바로 이 포맷으로 내려받기」: 실행기 v21부터 zip 하나로 올린다 —
+  // 있으면 그 zip만, 받는 곳 바로 밑에(폴더 없이). 옛 날짜(파일 낱개)는 그대로 YYYYMMDD_SHP/….
+  const zip = files.find((f) => f.path === `${day}_SHP/${shpZipName(day)}`);
+  if (zip) {
+    const { token, expiresIn } = await storage.accessToken();
+    return { files: [{ ...zip, path: shpZipName(day) }], placeholders: 0, skipped_names: [], incomplete: [], access_token: token, expires_in: expiresIn };
+  }
   const { token, expiresIn } = files.length ? await storage.accessToken() : { token: '', expiresIn: 0 };
   return { files, placeholders, skipped_names: skippedNames, incomplete: shpIncomplete(rels), access_token: token, expires_in: expiresIn };
 }

@@ -3,9 +3,11 @@ import argparse
 import hashlib
 import logging
 import os
+import shutil
 import tempfile
 import time
 import urllib.request
+import zipfile
 from datetime import date
 from pathlib import Path
 
@@ -172,7 +174,15 @@ def extract(window, day, folder, check=lambda: None):
     raise RuntimeError('추출 완료 전에 iWizard가 종료됐습니다.')
 
 
+def zip_name(stamp):
+    """'YYYYMMDD' → 'YYYYMMDD_survey_Data.zip' (서버 shp_list shpZipName과 같다)."""
+    return f'{stamp}_survey_Data.zip'
+
+
 def publish(drive, folder, destination, check=lambda: None):
+    """12-17(사용자 「shp 올릴 때 20261217_survey_Data.zip 이 포맷으로 업로드 해서 바로 이 포맷으로 내려받기」):
+    추출 폴더를 하위 폴더 구조 그대로 zip 하나({날}_survey_Data.zip)로 묶어 Drive 조사DB/shp/{날}/에 올린다(낱개로 올리지 않음).
+    md5로 올라간 것을 확인한 뒤에만 임시 폴더를 지운다."""
     files = sorted(p for p in folder.rglob('*') if p.is_file())
     shapes = [p for p in files if p.suffix.lower() == '.shp']
     if not shapes:
@@ -182,29 +192,24 @@ def publish(drive, folder, destination, check=lambda: None):
             if not shp.with_suffix(ext).is_file():
                 raise ValueError(f'누락된 구성 파일: {shp.with_suffix(ext).name}')
 
-    for parent in sorted({p.parent for p in files}):
-        check()
-        remote = drive.ensure_path(destination + list(parent.relative_to(folder).parts))
-        before = drive.children(remote)
-        checksums = {}
-        for path in (p for p in files if p.parent == parent):
+    name = zip_name(destination[-1])
+    archive = folder.parent / name
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for path in files:
             check()
-            digest = hashlib.md5()
-            with path.open('rb') as src:
-                for chunk in iter(lambda: src.read(1024 * 1024), b''):
-                    digest.update(chunk)
-            checksums[path.name] = digest.hexdigest()
-            if before.get(path.name, {}).get('md5') != checksums[path.name]:
-                drive.upload(remote, path.name, str(path))
-        after = drive.children(remote)
-        if any(after.get(name, {}).get('md5') != md5 for name, md5 in checksums.items()):
-            raise RuntimeError('Drive 파일 확인 실패. 임시 폴더를 유지합니다.')
-    for path in files:
-        path.unlink()
-    for subdir in sorted(folder.rglob('*'), key=lambda p: len(p.parts), reverse=True):
-        if subdir.is_dir():
-            subdir.rmdir()
-    folder.rmdir()
+            zf.write(path, path.relative_to(folder).as_posix())
+    digest = hashlib.md5()
+    with archive.open('rb') as src:
+        for chunk in iter(lambda: src.read(1024 * 1024), b''):
+            digest.update(chunk)
+    check()
+    remote = drive.ensure_path(destination)
+    if drive.children(remote).get(name, {}).get('md5') != digest.hexdigest():
+        drive.upload(remote, name, str(archive))
+    if drive.children(remote).get(name, {}).get('md5') != digest.hexdigest():
+        raise RuntimeError('Drive 파일 확인 실패. 임시 폴더를 유지합니다.')
+    archive.unlink()
+    shutil.rmtree(folder)
 
 
 def main():

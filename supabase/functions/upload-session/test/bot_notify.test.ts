@@ -47,8 +47,8 @@ test('12-16 iWizard·N1 단계·결과 알림 → 텔레그램', async (t) => {
   out = await flush();
   assert.equal(out.length, 2); // 로그 파일 먼저, 그다음 완료
   assert.equal(out[0][0], -500);
-  assert.match(out[0][1], /^FILE iwizard_\d+_20261216_log\.txt\|iWizard 요청 \d+번 · 2026-12-16 · 가, 나, 다\(영상\) — 전체 로그\|줄1\n[\s\S]*줄30$/);
-  assert.match(out[1][1], /^✅ 완료 — iWizard 업로드가 끝났습니다\n.* · \d+분\n전체 로그는 위 파일에 있습니다\.$/);
+  assert.match(out[0][1], /^FILE iwizard_\d+_20261216_log\.txt\|iWizard 요청 \d+번 · 2026-12-16 · 가, 나, 다\(영상\) — 전체 로그\(조사DB 업로드 \+ SHP 추출\)\|줄1\n[\s\S]*줄30$/);
+  assert.match(out[1][1], /^✅ 완료 — 조사DB 업로드·SHP 추출이 모두 끝났습니다\n.* · \d+분\nSHP: 20261216_survey_Data\.zip\n전체 로그는 위 파일에 있습니다\.$/);
   assert.deepEqual(await flush(), []); // 한 번만
 
   // 실패 + 오류

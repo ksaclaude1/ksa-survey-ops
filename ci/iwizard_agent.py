@@ -50,7 +50,8 @@ API = 'https://uzyghxjsqrynzbiqjsnw.supabase.co/functions/v1/upload-session'
 # v19 = 12-16(사용자 「완료 후 iwizard 로그창에 뜨는 전체 로그」) 끝날 때 iWizard 로그 창 전체를 서버로(full_log) — 텔레그램 .txt·업로더 창.
 # v20 = 12-17 점검(「사람이 뭘 해야 하는지 모르는 채 멈춘 요청 0」): 모르는 팝업·로그 멈춤은 실패로, 완료 보고는 못 보내면 저장해 두고 다시,
 #       재시작 때 단계별 정리, 내부 코드 대신 한국어 안내, 디스크 부족·작업 폴더 정리, 관리자 알림(error_report).
-VERSION = 20
+# v21 = 12-17 SHP를 {날}_survey_Data.zip 하나로 올림 + 끝 로그에 조사DB 업로드 로그도(추출 화면으로 넘어가며 지워지던 것).
+VERSION = 21
 LOCAL_DB = Path('C:/KSA_조사DB')
 DISK_FLOOR = 5 * 1024 ** 3  # 12-17 점검: 받기 전 C: 남은 공간 하한
 FINAL_WAITS = (0, 30, 60, 120, 180, 240)  # 12-17 점검: 마지막 보고 다시 보내기 — 약 10분 동안 6번
@@ -357,6 +358,14 @@ def execute(broker, worker, job, root, executable):
             return redact(current.removeprefix(live['base'] or ''))[-500000:]
         except Exception as exc:
             return f'(로그를 읽지 못함: {type(exc).__name__}: {str(exc)[:100]})\n{live["wiz"]}'
+    def all_log():
+        """v21(12-17 사용자 「조사db업로더 완료 로그는 왜 안 보내줘? shp 추출 완료만 보내주고」): 추출 화면으로 넘어가면 iWizard
+        로그 창이 추출 로그로 바뀌어 업로드 로그가 빠졌다 — 업로드 끝날 때 떠 둔 것(live['upload'])을 앞에 붙인다."""
+        end = full_log()
+        up = live.get('upload')
+        if not up or (end or '').startswith(up):
+            return end
+        return f'[조사DB 업로드 로그]\n{up}\n\n[SHP 추출 로그]\n{end or ""}'[-500000:]
     def save_final(data):
         with lock:
             finalized.set()
@@ -468,6 +477,7 @@ def execute(broker, worker, job, root, executable):
         previous = window.child_window(auto_id='Log', control_type='Edit').get_value()
         window.child_window(auto_id='btn_start').invoke()
         wait_upload(window, previous, guard)
+        live['upload'] = full_log()  # v21: 추출 화면으로 넘어가기 전 업로드 로그
         update('extracting')
         output = work / 'shp'
         output.mkdir(exist_ok=False)
@@ -477,7 +487,7 @@ def execute(broker, worker, job, root, executable):
         live['at'] = 0
         snap()
         # v14 마지막 로그 + v19 전체 로그(텔레그램 파일·업로더 창). 12-17 점검: 먼저 하트비트를 멈추고 current.json에 적은 뒤 보낸다
-        final = payload(job, 'done', log=live_text(root, live['wiz']), full=full_log())
+        final = payload(job, 'done', log=live_text(root, live['wiz']), full=all_log())
         stop.set()
         thread.join(timeout=35)
         save_final(final)
@@ -497,7 +507,7 @@ def execute(broker, worker, job, root, executable):
             message, _code = human(exc)
             final = payload(job, 'failed' if stage == 'downloading' else 'needs_review',
                             f'{STAGE_KO.get(stage, stage)} 단계에서 멈췄습니다: {message}'[:1000],
-                            failure_detail(window, previous, stage, exc, root), full=full_log())
+                            failure_detail(window, previous, stage, exc, root), full=all_log())
             save_final(final)
     finally:
         off.__exit__()

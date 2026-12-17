@@ -4,7 +4,7 @@
 import type { Db } from './db.ts';
 import type { Env } from './auth.ts';
 import type { FetchFn, Logger } from './google_token.ts';
-import { sendDocument, sendText, type BotEnv } from '../telegram/tg.ts';
+import { sendButtons, sendDocument, sendText, type BotEnv } from '../telegram/tg.ts';
 
 /** 이 액션들 끝에 쌓인 알림을 보낸다(단계를 바꾸거나, 멈춘 요청을 닫는 액션들). */
 export const BOT_FLUSH = new Set(['iwizard_update', 'iwizard_claim', 'iwizard_ping', 'iwizard_cancel', 'iwizard_live',
@@ -16,13 +16,15 @@ export async function flushBot(db: Db, env: Env, fetchFn: FetchFn, log: Logger):
   if (!token) return;
   try {
     // 12-17 점검: 꺼낸 글은 3분 동안 다른 곳이 안 집고, 보낸 것만 지운다(못 보내면 3분 뒤 다시 — 6번이면 문제 기록, 20261217000600)
-    const rows = await db.rpc<{ id: number; chat: number; text: string; file_name?: string | null; file_text?: string | null }[]>('bot_outbox_take', {});
+    const rows = await db.rpc<{ id: number; chat: number; text: string; file_name?: string | null; file_text?: string | null;
+      keyboard?: { text: string; callback_data: string }[][] | null }[]>('bot_outbox_take', {});
     const bot = env as unknown as BotEnv;
     const sent: number[] = [];
     for (const r of rows) {
-      // 12-16: 로그 파일(.txt) 먼저 → 다음 줄이 결과 글(쌓인 순서 그대로)
+      // 12-16: 로그 파일(.txt) 먼저 → 다음 줄이 결과 글(쌓인 순서 그대로). 12-17: 문제 알림은 [확인] 버튼과 함께
       const ok = r.file_name && r.file_text != null
         ? await sendDocument(bot, fetchFn, log, r.chat, r.file_name, new TextEncoder().encode(r.file_text), r.text)
+        : r.keyboard ? (await sendButtons(bot, fetchFn, log, r.chat, r.text, r.keyboard)) !== null
         : await sendText(bot, fetchFn, log, r.chat, r.text);
       if (ok) sent.push(r.id);
     }

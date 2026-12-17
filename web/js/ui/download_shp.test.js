@@ -14,7 +14,7 @@ test('b169_shp_problem', () => {
   assert.match(shpProblem({ files, placeholders: 1, incomplete: [] }), /전송이 끝나지 않은/);
   assert.match(shpProblem({ files, placeholders: 0, incomplete: ['현장조사/link'] }), /현장조사\/link/);
   assert.equal(shpProblem({ files, placeholders: 0, incomplete: [] }), null);
-  assert.equal(shpZipName('2026-11-27'), '20261127_SHP.zip');
+  assert.equal(shpZipName('2026-11-27'), '20261127_survey_Data.zip');
 });
 
 test('b169_run_shp_zips_all_files_from_drive_with_token', async () => {
@@ -32,7 +32,19 @@ test('b169_run_shp_zips_all_files_from_drive_with_token', async () => {
   });
   assert.equal(why, null);
   assert.deepEqual(calls, [['shp_list', { day: '20261127' }]]);
-  assert.equal(saved[0][0], '20261127_SHP.zip');
+  assert.equal(saved[0][0], '20261127_survey_Data.zip');
+});
+
+test('12-17 run_shp: 서버 zip(YYYYMMDD_survey_Data.zip)은 다시 묶지 않고 그대로 저장', async () => {
+  const saved = [];
+  const why = await runShp(dash, '2026-11-27', {
+    call: async () => ({ files: [{ id: 'z', path: '20261127_survey_Data.zip', size: 4, md5: 'm' }], placeholders: 0, incomplete: [], skipped_names: [], access_token: 'T' }),
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([80, 75, 3, 4]).buffer }),
+    save: async (_dir, name, data) => saved.push([name, [...data]]),
+    note: async () => {},
+  });
+  assert.equal(why, null);
+  assert.deepEqual(saved, [['20261127_survey_Data.zip', [80, 75, 3, 4]]]);
 });
 
 test('b169_iwizard_job_text', () => {

@@ -77,6 +77,14 @@ def test_each_kind_goes_to_its_place_under_root(env):
     assert not [p for p in os.listdir(os.path.join(root, 'ETC', '20261215_ETC')) if p.startswith('.ksa_tg_')]  # 임시 폴더 안 남김
 
 
+def test_shp_zip_lands_directly_under_root(env):
+    """12-17: 실행기 v21~ 서버가 YYYYMMDD_survey_Data.zip 하나만 주면 받는 곳 바로 밑 그 파일."""
+    root, b = str(env / 'dl'), B()
+    b.shp_list = lambda day: {'files': [{'id': 'z', 'path': f'{day}_survey_Data.zip', 'size': 1, 'md5': 'm'}], 'access_token': 't'}
+    assert ctl._pc_fetch(b, job('shp'), root) == os.path.join(root, '20261215_survey_Data.zip')
+    assert os.path.isfile(os.path.join(root, '20261215_survey_Data.zip'))
+
+
 def test_requested_folder_and_overwrite(env):
     b, folder = B(), str(env / '보고서')
     assert ctl._pc_fetch(b, job('etc', folder), 'unused') == os.path.join(folder, '20261215_ETC_병합본.db')

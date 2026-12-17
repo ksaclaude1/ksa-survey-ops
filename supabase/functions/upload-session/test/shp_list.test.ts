@@ -63,6 +63,15 @@ test('shp_list: 하위 폴더 그대로 YYYYMMDD_SHP/… · 구성 파일 전부
   assert.equal(body.access_token, drive.accessToken);
 });
 
+test('12-17 shp_list: YYYYMMDD_survey_Data.zip이 있으면 그것만, 폴더 없이', async (t) => {
+  const { call, admin, seed } = await setup(t);
+  await seed('a.shp'); // 옛 낱개가 남아 있어도
+  await seed(`${DAY}_survey_Data.zip`, { md5: MD5, size: 9 });
+  const body = await (await call(admin, { action: 'shp_list', day: DAY })).json();
+  assert.deepEqual(body.files.map((f: { path: string; size: number }) => [f.path, f.size]), [[`${DAY}_survey_Data.zip`, 9]]);
+  assert.deepEqual(body.incomplete, []);
+});
+
 test('shp_list: 빈 날짜 = 파일 없음, .shx 빠지면 incomplete', async (t) => {
   const { call, admin, seed } = await setup(t);
   let body = await (await call(admin, { action: 'shp_list', day: DAY })).json();
