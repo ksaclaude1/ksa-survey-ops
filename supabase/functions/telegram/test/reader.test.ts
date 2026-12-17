@@ -36,4 +36,12 @@ test('12-16 readQuery: ai_reader 읽기만', async (t) => {
   assert.ok(!schema.users.some((c) => c.startsWith('pin_entry')));
   assert.ok(!('settings' in schema) && !('bot_users' in schema) && !('api_keys' in schema));
   assert.ok('boundaries' in schema && 'compute_runs' in schema && 'n1_requests' in schema);
+  // 12-17 ai_reader_grant_all: 대시보드 뷰·뒤에 생긴 표·뒤에 생긴 칸도 보이고, 방 번호·위클리 이미지는 안 보인다
+  assert.ok('v_boundaries' in schema && 'pc_jobs' in schema && 'app_errors' in schema && 'storage_mirror' in schema);
+  assert.ok(schema.iwizard_requests.some((c) => c.startsWith('full_log ')));
+  assert.ok(!schema.iwizard_requests.some((c) => /^(claim_token|notify_chat) /.test(c)));
+  assert.ok(!schema.n1_requests.some((c) => c.startsWith('notify_chat ')) && !schema.pc_jobs.some((c) => c.startsWith('notify_chat ')));
+  assert.ok(!('pc_job_files' in schema));
+  assert.deepEqual((await readQuery(begin, 'select count(*)::int as n from v_boundaries')).rows, [{ n: 0 }]);
+  await assert.rejects(readQuery(begin, 'select notify_chat from n1_requests'), /permission denied/);
 });

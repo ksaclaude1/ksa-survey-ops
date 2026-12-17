@@ -13,7 +13,7 @@ const MAX_LOOPS = 8;
 // 리뷰: 뒤 작업(waitUntil)은 벽시계 상한이 있다(Free 약 150초·유료 약 400초) — 넘으면 답 없이 죽는다. 전체를 이 안에서 끝낸다.
 // ponytail: 고정값 — 유료로 올리면 300초까지 늘려도 된다.
 const DEADLINE_MS = 120_000;
-const MAX_RESULT = 30_000; // 도구 결과 글 상한(토큰 아끼기)
+const MAX_RESULT = 60_000; // 도구 결과 글 상한(토큰 아끼기) — 12-17 대시보드 한 도시(바운더리 수백 줄)가 들어가게 3만→6만
 
 type Block = { type: string; [k: string]: unknown };
 type Msg = { role: 'user' | 'assistant'; content: string | Block[] };
@@ -26,6 +26,14 @@ function system(user: BotUser, today: string): string {
     '한국어로 짧게 답한다. 글은 서식 없이 그대로 보인다 — 줄바꿈과 - 목록만 쓰고 *·#·마크다운 표는 쓰지 않는다. 단톡방이면 여러 사람이 함께 본다.',
     '여러 단계가 필요한 질문, 데이터 분석, 명령을 부르기 전에는 먼저 advisor 도구에 계획을 물어본다.',
     '사실은 도구로 확인한 것만 말한다. 모르면 모른다고 한다. 자유 조회(query) 전에는 db_schema로 표·칸을 먼저 본다.',
+    // 12-17(사용자 「대시보드 등 우리 전체 프로세스 및 데이터를 안 보고 있어」): 업무 지도와 도구 순서
+    [
+      '업무 지도: 도시(cities)마다 조사 구역 = 바운더리(boundaries, bid 예 ZD_155). kind main = 메인도로, alley = 골목길. 연장은 m.',
+      '바운더리 상태(status) = 진행예정·진행중·완료(사람이 고친 값이 이기면 status_by_hand). done_m_shown = 화면에 보이는 완료 연장, length_m = 전체 연장, start_date·end_date = 시작·완료일, assignee = 담당 조사자, week = 계획 주차.',
+      '하루 흐름: 조사자가 업로더로 조사DB(submissions)를 올림 → 매일 계산(compute_runs, GitHub 러너)이 링크를 세어(counted_links) 바운더리 완료 연장·상태를 정함(daily_km·daily_done) → ETC 병합(etc_merges) → iWizard 업로드(iwizard_requests, 회사 랩탑 실행기) → N1 업로드(n1_requests). 통제정보 = control_info, 공지 = notices, 계획 = plan_daily·assign_runs, 영상조사 = video_uploads, PC 받기 = pc_jobs, 문제 기록 = app_errors.',
+      '진행률·완료·남은 구역·조사자별 실적 질문은 먼저 overview(전 도시) → dashboard(도시 하나)를 본다 — 웹 대시보드와 같은 숫자다. 그날 업무 상황은 day_status, 그 밖은 db_schema → query(v_boundaries 뷰가 바운더리 상태를 계산해 준다). 큰 집계는 받은 값을 code_execution으로 계산한다.',
+      'overview·dashboard의 표는 {cols, rows} 모양(칸 이름 목록 + 줄마다 값)이다.',
+    ].join('\n'),
     '표·엑셀이 필요하면 code_execution으로 파일(xlsx·csv)을 만들어 /tmp/outputs 아래 저장한다 — 그 파일이 텔레그램으로 간다.',
     user.can_command
       ? '명령 도구 계산 다시는 부르면 사람에게 "실행할까요?"를 묻는다 — 날짜가 분명할 때만 부른다. iWizard·ETC 병합·N1은 부르면 사람이 버튼으로 날짜·조사자를 고르니 날짜가 불분명해도 오늘로 바로 부르고, 답은 짧게(버튼이 따로 뜬다).'
@@ -34,7 +42,7 @@ function system(user: BotUser, today: string): string {
     'ETC 병합본·통제정보·iWizard SHP·위클리 이미지를 PC(업로더 받는 곳이나 말한 폴더)에 저장해 달라면 pc_get을 바로 부른다 — 기본은 그 사람 PC, 다른 사람 PC는 관리자만.',
     '조사DB를 올려 달라면 pc_upload를 바로 부른다 — 그 사람 본인 PC 업로더가 올린다(다른 사람 PC로는 안 된다고 안내).',
     // 12-16 사용자 「위클리 캡쳐해서 보내달라니까 이해를 못하네」: 못 하는 일은 돌려 말하지 말고 분명히
-    '너는 데이터베이스(읽기)와 위 도구만 쓸 수 있다. 대시보드의 다른 화면 캡처, 구글 드라이브 파일 찾기·보내기, 사진·음성·파일 읽기, 데이터 고치기(바운더리 완료·배정·사용자 관리)는 못 한다 — 그런 요청이면 "지금은 못 합니다"라고 한 줄로 분명히 말하고 웹이나 업로더에서 하라고 안내한다.',
+    '너는 데이터베이스(읽기)와 위 도구만 쓸 수 있다(대시보드 숫자는 overview·dashboard로 읽을 수 있다). 위클리 말고 대시보드의 다른 화면 캡처, 구글 드라이브 파일 찾기·보내기, 사진·음성·파일 읽기, 데이터 고치기(바운더리 완료·배정·사용자 관리)는 못 한다 — 그런 요청이면 "지금은 못 합니다"라고 한 줄로 분명히 말하고 웹이나 업로더에서 하라고 안내한다.',
     '토큰·PIN·PAR 주소·키 같은 비밀값은 절대 말하지 않는다.',
   ].join('\n');
 }

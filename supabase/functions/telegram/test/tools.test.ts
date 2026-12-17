@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { makePg } from '../../upload-session/test/pg.ts';
 import { SERVICE_KEY } from '../../upload-session/test/helpers.ts';
 import type { Begin } from '../reader.ts';
-import { makeTools } from '../tools.ts';
+import { compact, makeTools } from '../tools.ts';
 
 test('12-16 tools: N1 요청·권한·오류 문구·읽기', async (t) => {
   const pg = await makePg();
@@ -27,6 +27,32 @@ test('12-16 tools: N1 요청·권한·오류 문구·읽기', async (t) => {
   const live = await tools.readTool(admin, 'n1_live', {}) as { recent: unknown[] };
   assert.equal(live.recent.length, 1);
   assert.deepEqual(await tools.readTool(admin, 'query', { sql: 'select count(*)::int as n from n1_requests' }), { rows: [{ n: 1 }], truncated: false });
+});
+
+test('12-17 대시보드 읽기: overview·dashboard = 웹과 같은 값, 폴리곤 없이 바운더리는 {cols, rows}', async (t) => {
+  const pg = await makePg();
+  t.after(() => pg.close());
+  await pg.query(`insert into users (name, pin_entry, is_admin) values ('배준호', 'x', true)`);
+  const [{ id }] = await pg.query(`insert into cities (name) values ('제다') returning id`) as { id: number }[];
+  await pg.query(`insert into boundaries (city_id, bid, polygon, length_m, assignee) values ($1, 'ZD_001', '[[[0,0],[1,0],[1,1],[0,0]]]', 1200, '배준호'), ($1, 'ZD_002', '[[[0,0],[1,0],[1,1],[0,0]]]', 800, null)`, [id]);
+  const env = { SUPABASE_URL: 'https://proj.supabase.test', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+    GOOGLE_CLIENT_ID: 'i', GOOGLE_CLIENT_SECRET: 's', GOOGLE_REFRESH_TOKEN: 'r', TOKEN_SECRET: 'x'.repeat(43) };
+  const tools = makeTools(env, pg.fetch, () => {}, pg.transaction as Begin, () => new Date('2026-12-17T09:00:00Z'));
+  const admin = { name: '배준호', is_admin: true, can_command: true };
+
+  const d = await tools.readTool(admin, 'dashboard', { city_id: id }) as { city_id: number; boundaries: { cols: string[]; rows: unknown[][] } };
+  assert.equal(Number(d.city_id), id);
+  const { cols, rows } = d.boundaries;
+  assert.ok(cols.includes('bid') && cols.includes('status') && cols.includes('length_m') && !cols.includes('polygon'));
+  assert.deepEqual(rows.map((r) => r[cols.indexOf('bid')]).sort(), ['ZD_001', 'ZD_002']);
+  assert.equal(JSON.stringify(d).includes('polygon'), false);
+  const o = await tools.readTool(admin, 'overview', {});
+  assert.ok(JSON.stringify(o).includes('제다') && !JSON.stringify(o).includes('polygon'));
+});
+
+test('12-17 compact: 같은 모양 객체 배열만 표로, 화면용 칸은 뺀다', () => {
+  assert.deepEqual(compact({ a: [{ x: 1, created_at: 't' }, { x: 2 }], poly_rev: 'r', one: [{ x: 1 }] }),
+    { a: { cols: ['x', 'created_at'], rows: [[1, 't'], [2, null]] }, one: [{ x: 1 }] });
 });
 
 test('12-16 위클리 캡처: 등록된 사람 누구나 — GitHub 러너에 weekly_shot(방·도시·날짜·종류), 도시 목록', async (t) => {

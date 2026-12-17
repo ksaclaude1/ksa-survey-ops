@@ -20,6 +20,10 @@ const DAY = { type: 'string', description: 'YYYY-MM-DD (리야드 날짜)' };
 const obj = (props: Schema = {}, required: string[] = []): Schema => ({ type: 'object', properties: props, required, additionalProperties: false });
 
 export const READ_TOOLS: ToolDef[] = [
+  // 12-17(사용자 「대시보드 등 전체 데이터를 못 읽어」): 웹 대시보드가 받는 것과 같은 값(폴리곤 빼고) — 진행률·바운더리 상태는 이걸 먼저
+  { name: 'overview', description: '웹 대시보드 [전체] 탭과 같은 값 — 모든 도시의 KPI(총 연장·완료 연장·진행률)와 바운더리 목록. 도시 id·이름도 여기서 안다', input_schema: obj() },
+  { name: 'dashboard', description: '웹 대시보드 도시 화면과 같은 값 — 그 도시의 바운더리(상태·담당·연장·완료 연장·시작/완료일·주차), 조사자, 날짜별 완료(daily·daily_done), 마지막 계산, 조사 기간, 휴무',
+    input_schema: obj({ city_id: { type: 'integer' } }, ['city_id']) },
   { name: 'day_status', description: '그날 조사자별 조사DB 제출·올린 시각·rst 수·영상조사DB, 매일 계산·ETC 병합·iWizard 요청 상태(관리자만)', input_schema: obj({ day: DAY }, ['day']) },
   { name: 'iwizard_live', description: 'iWizard 실행기(회사 랩탑)가 살아 있는지, 가장 최근 iWizard 요청과 그 로그', input_schema: obj() },
   { name: 'iwizard_jobs', description: '그날 iWizard 업로드 요청 목록·상태', input_schema: obj({ day: DAY }, ['day']) },
@@ -76,6 +80,27 @@ const ERR: Record<string, string> = {
 };
 export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? e.code : e instanceof Error && /permission denied/.test(e.message) ? '볼 수 없는 표·칸입니다' : '처리하지 못했습니다');
 
+// 대시보드 값은 바운더리 수백 줄이라 그대로면 비서가 받는 글 상한을 넘는다 — 화면용 칸(폴리곤·링크 색인·누가/언제 고침)을 빼고,
+// 같은 모양 객체 배열은 {cols, rows} 표로 접는다(칸 이름이 줄마다 반복되지 않게).
+// 바운더리 줄(bid 있음)은 물어볼 만한 칸만 — 345줄 도시도 약 4만 자 안.
+const DROP = /^(polygon\w*|link_(idx|box|rev)|poly_rev|etag|sheet_id|notice_latest)$/;
+const BND = new Set(['city_id', 'bid', 'kind', 'week', 'assignee', 'assignee_field', 'status', 'status_by_hand', 'length_m', 'done_m_shown', 'done_m',
+  'rk4_length_m', 'start_date', 'end_date', 'field_done', 'video_done', 'manual_done', 'note']);
+export function compact(v: unknown): unknown {
+  if (Array.isArray(v)) {
+    if (v.length > 1 && v.every((x) => x && typeof x === 'object' && !Array.isArray(x))) {
+      const isBnd = v.every((x) => 'bid' in (x as object));
+      const cols = [...new Set(v.flatMap((x) => Object.keys(x as object)))].filter((k) => (isBnd ? BND.has(k) : !DROP.test(k)));
+      return { cols, rows: v.map((x) => cols.map((k) => compact((x as Record<string, unknown>)[k] ?? null))) };
+    }
+    return v.map(compact);
+  }
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !DROP.test(k)).map(([k, x]) => [k, compact(x)]));
+  }
+  return v;
+}
+
 export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Begin, now: () => Date = () => new Date()) {
   const db = makeDb(env as unknown as Env, fetchFn, log);
   // 12-17 점검: 문제 기록 + 관리자 텔레그램(절대 던지지 않는다)
@@ -89,6 +114,8 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
   async function readTool(user: BotUser, name: string, input: Record<string, unknown>): Promise<unknown> {
     const ctx = ctxFor(user.name);
     switch (name) {
+      case 'overview': return compact(await APP_ACTIONS.overview(ctx, { polygons: false }));
+      case 'dashboard': return compact(await APP_ACTIONS.dashboard(ctx, { city_id: input.city_id, polygons: false }));
       case 'day_status': return APP_ACTIONS.admin_day(ctx, { day: input.day });
       case 'iwizard_live': return APP_ACTIONS.iwizard_live(ctx, {});
       case 'iwizard_jobs': return APP_ACTIONS.iwizard_jobs(ctx, { day: input.day });
