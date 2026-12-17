@@ -1,0 +1,39 @@
+name: 저장소 복사
+
+# 12-17 Drive → Supabase 저장소 이전 1단계(사용자 「아무 피해 없이 준비해주고, 뒤에서 옮겨줘」): 지금 기능은 그대로 Drive를 쓰고,
+# 1시간마다 Drive KSA_조사관리 밑의 새 것·바뀐 것을 비공개 버킷 ksa-mirror로 복사만 한다(ci/storage_mirror.py — md5·크기 확인,
+# Drive에서 지워진 것은 저장소에서도 지움, 한 차례 상한 6GB·45분). 실패는 다음 차례에 다시 + 관리자 텔레그램(문제 기록).
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: storage-mirror
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 표준 라이브러리만 쓴다(pip 설치 없음)
+      - name: Drive → 저장소 복사
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+        run: python -m ci.storage_mirror

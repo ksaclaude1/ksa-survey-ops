@@ -32,6 +32,15 @@ import { afterAction, edgeDefer, realSleep, type Defer, type Sleep } from './web
 import { BOT_FLUSH, flushBot } from './bot_notify.ts';
 import { cause, report } from './report.ts';
 
+// 12-17 저장소 이전 1단계: 내려받기를 내주는 액션과 그 크기(목록 = 파일 크기 합, 바이트 응답 = Content-Length, 파일 하나 = size)
+const EGRESS = new Set(['download_list', 'shp_list', 'etc_merged_file', 'control_info_get', 'asset_get', 'notice_file_get']);
+function egressBytes(out: unknown): number {
+  if (out instanceof Response) return Number(out.headers.get('Content-Length') ?? 0) || 0;
+  const o = out as { files?: { size?: unknown }[]; size?: unknown } | null;
+  if (o && Array.isArray(o.files)) return o.files.reduce((s, f) => s + (Number(f?.size) || 0), 0);
+  return Number(o?.size) || 0;
+}
+
 // 12-14(사용자 「오차가 있으면 안돼. 그냥 한도를 올려」): 256 KB → 4 MiB. 긴 메인도로 폴리곤 한 행이 200 KB를 넘어
 // 도시 추가에서 빠졌다. 로그인한 사람만 이 상한(익명은 4 KB 그대로). 화면 chunk.js MAX_ROW_BYTES(4,000,000)가 이보다 작다.
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -286,6 +295,10 @@ export function makeHandler(
           const out = await action({ db, name, now: now(), storage, env, origin, fetchFn, log }, body);
           afterAction(db, fetchFn, log, defer, hookOpts, body.action as string, body, out); // 웹훅 — 응답을 기다리게 하지 않는다
           if (BOT_FLUSH.has(body.action as string)) defer(flushBot(db, env, fetchFn, log)); // 12-16 텔레그램 진행·완료 알림
+          // 12-17 저장소 이전 1단계: PC·웹에 내준 '받을 양'을 날마다 센다(옮기면 Supabase 전송량이 될 양). 응답·업무에는 영향 없음.
+          if (EGRESS.has(body.action as string)) {
+            defer(db.rpc('storage_egress_add', { p_kind: body.action, p_bytes: egressBytes(out) }).catch(() => log('egress', 'add_failed')));
+          }
           return out instanceof Response ? out : jsonResponse(200, out); // asset_get = 파일 바이트 그대로
         }
       }
