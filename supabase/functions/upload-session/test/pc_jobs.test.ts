@@ -105,6 +105,45 @@ test('12-16 pc_jobs upload: 본인 PC만(관리자도 남의 PC 안 됨)·14일 
   await pg.query(`update pc_jobs set status = 'done', result = '올렸습니다 — 파일 12개' where id = $1`, [id]);
   const out = (await pg.query(`select text from bot_outbox order by id`)) as { text: string }[];
   assert.match(out[0].text, new RegExp(`^📥 ${today} 조사DB 올리기 · 조사자 PC\\(\\d+번\\)\\n올리는 중`));
-  assert.match(out[1].text, /^✅ .*\n올렸습니다 — 파일 12개$/);
+  assert.equal(out.length, 1); // 12-17: 올리기 끝은 바로 안 보내고 계산을 기다린다
   assert.equal(((await req('조사자', '조사자', today))[0] as { v: { id: number } }).v.id > id, true); // 끝난 뒤엔 다시 됨
+});
+
+test('12-17 올리기 끝 알림 = 그 업로드 뒤 계산이 끝날 때 한 번(경고 포함) · 계산이 안 돌면 10분 뒤 올리기만', async (t) => {
+  const pg = await makePg();
+  t.after(() => pg.close());
+  await pg.query(`insert into users (name, pin_entry, is_admin) values ('조사자', 'y', false)`);
+  await pg.query(`insert into bot_users (name, tg_id) values ('조사자', '1002')`);
+  const day = ((await pg.query(`select ((now() at time zone 'Asia/Riyadh')::date)::text as d`))[0] as { d: string }).d;
+  const job = async () => {
+    const id = ((await pg.query('select app_pc_job_request($1, $1, $2, $3, null, $4, null, 0) as v', ['조사자', 'upload', day, '{}']))[0] as { v: { id: number } }).v.id;
+    await pg.query(`update pc_jobs set status = 'running', started_at = now() - interval '2 minutes' where id = $1`, [id]);
+    return id;
+  };
+  const run = async (ago: string) => ((await pg.query(`insert into compute_runs (day, reason, status, requested_at) values ($1, 'late', 'running', now() - $2::interval) returning id`, [day, ago]))[0] as { id: number }).id;
+  const finish = (rid: number, w: string[]) => pg.query(`update compute_runs set status = 'ok', finished_at = now(), warnings = $2::jsonb where id = $1`, [rid, JSON.stringify(w)]);
+  const texts = async () => ((await pg.query(`select text from bot_outbox order by id`)) as { text: string }[]).map((r) => r.text);
+  const waiting = async () => ((await pg.query(`select compute_upload_waiting($1::date) as w`, [day]))[0] as { w: boolean }).w;
+
+  const id = await job();
+  const before = await run('5 minutes'); // 업로드 전에 요청된 계산
+  assert.equal(await waiting(), true); // 올리는 중 — 러너는 경고를 따로 안 보낸다
+  await pg.query(`update pc_jobs set status = 'done', result = '올렸습니다', finished_at = now() where id = $1`, [id]);
+  await finish(before, ['메카: 시트: 시트 탭 없음(메카) — 시트 기록 건너뜀']);
+  assert.equal((await texts()).length, 1); // 앞선 계산이 끝나도 아직(📥 올리는 중만)
+  const mine = await run('0 minutes');
+  await finish(mine, ['메카: 시트: 시트 탭 없음(메카) — 시트 기록 건너뜀', '제다: ZD_1 완료된 바운더리 — 계산값 무시']);
+  const t1 = (await texts()).at(-1)!;
+  assert.match(t1, new RegExp(`^✅ ${day} 조사DB 올리기 · 조사자 PC\\(${id}번\\)\\n올렸습니다\\n📊 매일 계산 끝\\(run ${mine}\\)`));
+  assert.match(t1, /⚠ 확인할 것\(웹 계산 기록\):\n- 메카: 시트: 시트 탭 없음\(메카\) — 시트 기록 건너뜀$/);
+  assert.equal(await waiting(), false);
+  await pg.query('select pc_jobs_tidy()');
+  assert.equal((await texts()).length, 2); // 두 번 안 보냄
+
+  // 계산이 안 돌면(전원 제출 전): 10분 뒤 올리기 결과만
+  const id2 = await job();
+  await pg.query(`update pc_jobs set status = 'done', finished_at = now() - interval '11 minutes', started_at = now() - interval '12 minutes' where id = $1`, [id2]);
+  await pg.query(`delete from compute_runs`);
+  await pg.query('select pc_jobs_tidy()');
+  assert.match((await texts()).at(-1)!, /^✅ .*\(\d+번\)\n📊 매일 계산은 아직 안 돌았습니다/);
 });

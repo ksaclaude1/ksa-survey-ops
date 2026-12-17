@@ -684,11 +684,24 @@ def run(day: str, reason: str, run_id: int | None, drive, supa, sheets, workdir:
     if errors:
         report(supa, PLACE, f'{day} 계산 실패 — 웹 [계산 다시]를 눌러 주세요', '; '.join(errors))
     elif notice := [w for w in warnings if any(k in w for k in NOTICE_WORDS)]:
-        report(supa, PLACE, f'{day} 계산은 됐지만 확인할 것이 있습니다 — 웹 계산 기록의 경고를 봐 주세요', '\n'.join(notice))
+        # 12-17(사용자 「업로드 완료하고 이 메시지 보내지 말고 그 업로드 계산까지 끝나고」): 그날 텔레그램 올리기가 결과를 기다리면
+        # 경고는 그 올리기 끝 알림에 붙어 간다(20261217000900) — 여기서 따로 보내지 않는다
+        if _upload_waiting(supa, day):
+            log.info('텔레그램 올리기가 기다리는 중 — 확인할 경고는 그 끝 알림에 붙여 보냄')
+        else:
+            report(supa, PLACE, f'{day} 계산은 됐지만 확인할 것이 있습니다 — 웹 계산 기록의 경고를 봐 주세요', '\n'.join(notice))
     # 웹훅은 줄에만 — main() 끝에서 시간 예산 안에 한 번에(리뷰 C1: 받는 곳이 죽어도 다음 run이 안 밀리게)
     webhook.queue_compute_finished(run_id, [n for n, r in cities.items() if 'error' not in r], since)
     return {'run_id': run_id, 'day': day, 'status': status, 'cities': cities, 'warnings': warnings,
             'error': '; '.join(errors) or None}
+
+
+def _upload_waiting(supa, day: str) -> bool:
+    """그날 계산 결과를 기다리는 텔레그램 올리기가 있는지(RPC compute_upload_waiting). 모르면(옛 DB·오류) False = 예전처럼 알림."""
+    try:
+        return bool(supa.rpc('compute_upload_waiting', {'p_day': day}))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def replay_forward(day: str, reason: str, drive, supa, sheets, workdir: str, *, today: str | None = None) -> list[dict]:

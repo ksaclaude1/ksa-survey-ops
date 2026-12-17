@@ -267,7 +267,7 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
     const what = { etc: 'ETC 병합본', control: '통제정보', shp: 'iWizard SHP', weekly: '위클리 캡처', upload: '조사DB' }[kind];
     if (kind === 'upload') {
       return `📤 ${a.day} 조사DB 올리기 → ${target} PC 요청 ${r.id}번.` + (seen < 120_000
-        ? ' 업로더가 곧 올리고, 끝나면 여기로 알려 드립니다.'
+        ? ' 업로더가 곧 올리고, 올리기와 그 매일 계산이 끝나면 여기로 한 번에 알려 드립니다.'
         : ' ⚠ 내 PC 업로더가 지금 꺼져 있는 것 같습니다 — 15분 안에 켜면 올리고, 아니면 취소됩니다(그때 알려 드립니다).');
     }
     // 12-17: 업로더는 30초마다 묻는다 — 2분 넘게 소식 없으면 꺼진 것으로. 15분 넘게 못 가져가면 서버가 취소하고 알린다(ops_tick).

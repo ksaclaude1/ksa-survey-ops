@@ -1250,3 +1250,16 @@ def test_snapshot_day_after_record(world, tmp_path):
     snaps = world[1].snapshots
     assert snaps and len(snaps) == len(set(snaps)) and len({d for _, d in snaps}) == 1
     assert isinstance(world[1].snapshot_bids, list)  # 그 날 기록한 바운더리만(Codex 101 2차)
+
+
+def test_upload_waiting_skips_notice_only_when_db_says_so():
+    """12-17: 텔레그램 올리기가 기다리면 확인할 경고를 관리자에게 따로 안 보냄 — RPC 모르면(옛 DB) 예전처럼 보냄."""
+    class S:
+        def __init__(self, v): self.v = v
+        def rpc(self, name, args):
+            assert name == 'compute_upload_waiting' and args == {'p_day': '2026-12-17'}
+            if isinstance(self.v, Exception): raise self.v
+            return self.v
+    assert cc._upload_waiting(S(True), '2026-12-17') is True
+    assert cc._upload_waiting(S(False), '2026-12-17') is False
+    assert cc._upload_waiting(S(RuntimeError('404')), '2026-12-17') is False
