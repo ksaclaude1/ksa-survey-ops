@@ -3,6 +3,11 @@
 import { APP_ACTIONS, type AppCtx } from '../upload-session/actions/app.ts';
 import { N1_ACTIONS } from '../upload-session/actions/n1.ts';
 import { ETC_MERGE_ACTIONS } from '../upload-session/etc_merge.ts';
+import { CONTROL_INFO_ACTIONS } from '../upload-session/control_info.ts';
+import { shpZipName } from '../upload-session/actions/download.ts';
+import { sendDocument } from './tg.ts';
+
+const TG_FILE_MAX = 49 * 1024 * 1024; // 텔레그램 봇 sendDocument 상한 50MB
 import { makeDb } from '../upload-session/db.ts';
 import { dispatchGithub } from '../upload-session/compute.ts';
 import { makeDriveStorage } from '../upload-session/drive.ts';
@@ -246,6 +251,7 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
     if (typeof a.day !== 'string' || !['etc', 'control', 'shp', 'weekly', 'upload'].includes(kind) || (kind === 'weekly' && (!tabs.length || !Number.isSafeInteger(a.city)))) {
       return '무엇·날짜(위클리는 도시·종류)를 골라 주세요.';
     }
+    if (kind !== 'upload' && (a as { to?: unknown }).to === 'chat') return chatGet(user, kind, a.day, args, chat);
     const target = kind === 'upload' ? user.name : typeof a.target === 'string' && a.target ? a.target : user.name;
     const folder = kind !== 'upload' && typeof a.folder === 'string' && a.folder.trim() ? a.folder.trim() : null;
     let r: { id: number; worker_seen: string | null } | undefined;
@@ -276,6 +282,51 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
     return `📥 ${a.day} ${what} → ${target} PC(${folder ?? '받는 곳'}) 요청 ${r.id}번.` + (seen < 120_000
       ? ' 업로더가 곧 받고, 끝나면 여기로 알려 드립니다.'
       : ' ⚠ 그 PC 업로더가 지금 꺼져 있는 것 같습니다 — 15분 안에 켜면 받고, 아니면 취소됩니다(그때 알려 드립니다).');
+  }
+
+  // 12-17 사용자 「텔레그램에서 받기 요청할 때 채팅으로 받을지 컴퓨터로 받을지 선택」: 채팅 = Drive에서 꺼내 이 방에 파일로(위클리는 사진 —
+  // 위클리 캡처와 같은 러너). 텔레그램 봇 파일 상한 50MB — 넘으면 PC로 받기 안내. 권한은 웹·업로더와 같은 액션이 본다.
+  async function chatGet(user: BotUser, kind: string, day: string, args: Record<string, unknown>, chat?: number): Promise<string> {
+    if (chat == null) return '채팅으로 받기는 텔레그램 방에서만 됩니다.';
+    if (kind === 'weekly') return weekly(args, chat);
+    const ctx = ctxFor(user.name);
+    const ymd = day.replaceAll('-', '');
+    const what = { etc: 'ETC 병합본', control: '통제정보', shp: 'iWizard SHP' }[kind] ?? kind;
+    let file: { id: string; size: number; name: string } | null = null;
+    try {
+      if (kind === 'etc') {
+        const f = await ETC_MERGE_ACTIONS.etc_merged_file(ctx, { day }) as { id: string; size: number } | null;
+        if (f) file = { id: f.id, size: Number(f.size), name: `${ymd}_ETC_병합본.db` };
+      } else if (kind === 'shp') {
+        const l = await APP_ACTIONS.shp_list(ctx, { day: ymd }) as { files: { id: string; size: number; path: string }[] };
+        const z = l.files.length === 1 && l.files[0].path === shpZipName(ymd) ? l.files[0] : null;
+        if (!z && l.files.length) return `${day} SHP는 예전 방식(낱개 파일)이라 채팅으로 못 보냅니다 — [🖥 PC로]를 골라 주세요.`;
+        if (z) file = { id: z.id, size: Number(z.size), name: z.path };
+      } else if (kind === 'control') {
+        const st = await CONTROL_INFO_ACTIONS.control_info_mine(ctx, {}) as { city_id?: number; city?: string } | null;
+        if (st?.city_id) {
+          const f = await db.rpc<{ file_id: string; size: number | null }>('app_control_info_file', { p_actor: user.name, p_city: st.city_id, p_day: day })
+            .catch((e) => (e instanceof HttpError && e.code === 'not_found' ? null : Promise.reject(e)));
+          if (f?.file_id && Number(f.size) > 0) file = { id: f.file_id, size: Number(f.size), name: `${ymd}_통제정보_${st.city ?? st.city_id}.zip` };
+        }
+      }
+    } catch (e) {
+      return `${day} ${what}를 찾지 못했습니다: ${errText(e)}`;
+    }
+    if (!file) return `${day} ${what}가 아직 없습니다.`;
+    if (file.size > TG_FILE_MAX) return `${file.name}는 ${(file.size / 1048576).toFixed(0)}MB라 텔레그램(50MB 상한)으로 못 보냅니다 — [🖥 PC로]를 골라 주세요.`;
+    try {
+      const { token } = await ctx.storage.accessToken();
+      const res = await fetchFn(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`drive ${res.status}`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length !== file.size) throw new Error('size');
+      if (!(await sendDocument(env, fetchFn, log, chat, file.name, bytes, `${day} ${what}`))) return `${file.name}를 텔레그램으로 보내지 못했습니다 — 잠시 뒤 다시 하거나 [🖥 PC로]를 골라 주세요.`;
+    } catch (e) {
+      log('bot_cmd', 'chat_get', e instanceof Error ? e.message : 'error');
+      return `${what} 파일을 가져오지 못했습니다(Drive) — 잠시 뒤 다시 해 주세요.`;
+    }
+    return `📎 ${file.name} 보냈습니다.`;
   }
 
   return { readTool, runCommand, cands, cities, pcPeople };

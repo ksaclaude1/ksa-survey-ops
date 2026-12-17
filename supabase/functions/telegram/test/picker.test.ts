@@ -159,26 +159,50 @@ test('12-16 /받기: 무엇·날짜·받을 PC(관리자만 여럿)·위클리 �
     await h(new Request('https://x.test/', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': SECRET }, body: JSON.stringify(update) }));
     await Promise.all(jobs.splice(0));
   };
-  const say = (from: number, text: string) => send({ message: { message_id: 5, from: { id: from }, chat: { id: from, type: 'private' }, text } });
+  let mid = 5;
+  const say = (from: number, text: string) => send({ message: { message_id: ++mid, from: { id: from }, chat: { id: from, type: 'private' }, text } });
   const press = (from: number, data: string) => send({ callback_query: { id: 'c', from: { id: from }, data, message: { message_id: 903, chat: { id: from, type: 'private' } } } });
   const labels = (kb: any[][]) => kb.flat().map((b) => b.text);
   const last = () => calls.filter((c) => c.body.reply_markup).at(-1)!.body;
 
-  await say(SURV, '/받기'); // 조사자 = 내 PC만(PC 고르는 줄 없음)
-  assert.deepEqual(labels(last().reply_markup.inline_keyboard), ['◀ 전날', '2026-12-16', '🔘 ETC 병합본', '⚪ 통제정보', '⚪ iWizard SHP', '⚪ 위클리 캡처', '받기', '취소']);
-  assert.match(last().text, /2026-12-16 · ETC 병합본 → 조사자 PC\n폴더: 업로더 「받는 곳」$/);
+  await say(SURV, '/받기'); // 조사자 = 내 PC만(PC 고르는 줄 없음), 기본 = PC · 업로더 폴더(항목별)
+  assert.deepEqual(labels(last().reply_markup.inline_keyboard), ['◀ 전날', '2026-12-16', '🔘 ETC 병합본', '⚪ 통제정보', '⚪ iWizard SHP', '⚪ 위클리 캡처',
+    '⚪ 💬 이 채팅으로', '🔘 🖥 PC로', '🔘 업로더 폴더(항목별)', '받기', '취소']);
+  assert.match(last().text, /2026-12-16 · ETC 병합본 → 조사자 PC · 업로더 폴더\(항목별\)\n\(내 폴더를 저장하려면: \/받는폴더 D:\\경로\)$/);
   await press(SURV, 'k:go');
-  assert.deepEqual([ran[0][0], ran[0][1].kind, ran[0][1].target, ran[0][1].folder], ['pc_get', 'etc', '조사자', null]);
+  assert.deepEqual([ran[0][0], ran[0][1].kind, ran[0][1].target, ran[0][1].folder, ran[0][1].to], ['pc_get', 'etc', '조사자', null, 'pc']);
 
-  await say(ADMIN, '/받기 D:\\보고서'); // 관리자 = 다른 PC도, 폴더 지정
-  assert.deepEqual(labels(last().reply_markup.inline_keyboard).slice(6, 9), ['🖥 배준호', '⚪ 김관리', '⚪ 조사자']);
-  assert.match(last().text, /폴더: D:\\보고서$/);
+  // 12-17 채팅으로: 폴더·PC 줄이 사라지고 to = chat
+  await say(SURV, '/받기');
+  await press(SURV, 'k:wc');
+  const chatEdit = calls.filter((c) => c.method === 'editMessageText').at(-1)!.body;
+  assert.ok(!labels(chatEdit.reply_markup.inline_keyboard).some((l: string) => /업로더 폴더/.test(l)));
+  assert.match(chatEdit.text, /→ 이 채팅방\(파일로\)/);
+  await press(SURV, 'k:go');
+  assert.equal(ran[1][1].to, 'chat');
+
+  // 12-17 저장한 폴더: /받는폴더 → 버튼에 📁, 고르면 그 폴더
+  await say(SURV, '/받는폴더 보고서');
+  assert.match(String(calls.at(-1)!.body.text), /드라이브부터/);
+  await say(SURV, '/받는폴더 D:\\텔레그램받기');
+  assert.match(String(calls.at(-1)!.body.text), /저장했습니다: D:\\텔레그램받기/);
+  await say(SURV, '/받기');
+  assert.ok(labels(last().reply_markup.inline_keyboard).includes('⚪ 📁 D:\\텔레그램받기'));
+  await press(SURV, 'k:f1');
+  await press(SURV, 'k:go');
+  assert.equal(ran[2][1].folder, 'D:\\텔레그램받기');
+  await say(SURV, '/받는폴더 지우기');
+  assert.equal((await pg.query(`select count(*)::int as n from bot_folders`) as { n: number }[])[0].n, 0);
+
+  await say(ADMIN, '/받기 D:\\보고서'); // 관리자 = 다른 PC도, 글로 적은 폴더가 기본
+  assert.deepEqual(labels(last().reply_markup.inline_keyboard).slice(8, 13), ['⚪ 업로더 폴더(항목별)', '🔘 📁 D:\\보고서', '🖥 배준호', '⚪ 김관리', '⚪ 조사자']);
+  assert.match(last().text, /배준호 PC · D:\\보고서$/);
   await press(ADMIN, 'k:kweekly');
   await press(ADMIN, 'k:p2');
   const edit = calls.filter((c) => c.method === 'editMessageText').at(-1)!.body;
   assert.match(edit.text, /위클리 캡처\(리야드 · 메인도로\) → 조사자 PC/);
   await press(ADMIN, 'k:go');
-  assert.deepEqual([ran[1][1].kind, ran[1][1].target, ran[1][1].folder, ran[1][1].city, ran[1][1].tabs], ['weekly', '조사자', 'D:\\보고서', 3, ['main']]);
+  assert.deepEqual([ran[3][1].kind, ran[3][1].target, ran[3][1].folder, ran[3][1].city, ran[3][1].tabs], ['weekly', '조사자', 'D:\\보고서', 3, ['main']]);
 });
 
 test('12-16 /올리기: 날짜만(14일 안), 본인 PC', async (t) => {

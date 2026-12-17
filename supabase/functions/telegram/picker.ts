@@ -17,14 +17,19 @@ export type PickArgs = {
   all_names: string[]; all_videos: string[]; field: string[]; msg?: number;
   cities?: { id: number; name: string }[]; city?: number; tabs?: string[]; // 위클리 캡처만
   kind?: string; target?: string; people?: string[]; folder?: string | null; // 내 PC로 받기만
+  // 12-17 사용자 「채팅으로 받을지 컴퓨터로 받을지 선택 · 컴퓨터면 업로더 지정 폴더랑 내가 저장한 폴더」: to = 'chat' | 'pc',
+  // folders = 고를 수 있는 내 폴더(저장한 것·/받기 D:\…로 적은 것), folder = 고른 것(null = 업로더 폴더, 항목별로 나눠 받음)
+  to?: 'chat' | 'pc'; folders?: string[];
 };
 
 export function loadPc(cities: { id: number; name: string }[], me: string, people: string[], day: string,
-                       want: { kind?: unknown; target?: unknown; folder?: unknown; city_id?: unknown }): PickArgs {
+                       want: { kind?: unknown; target?: unknown; folder?: unknown; city_id?: unknown; saved?: string | null }): PickArgs {
   const a = loadWeekly(cities, day, want.city_id);
   const all = [me, ...people.filter((n) => n !== me)];
+  const typed = typeof want.folder === 'string' && want.folder.trim() ? want.folder.trim() : null;
+  const folders = [...new Set([want.saved, typed].filter((f): f is string => !!f))];
   return { ...a, kind: PC_KINDS.some(([k]) => k === want.kind) ? String(want.kind) : 'etc', people: all,
-    target: all.includes(String(want.target)) ? String(want.target) : me, folder: typeof want.folder === 'string' && want.folder.trim() ? want.folder.trim() : null };
+    target: all.includes(String(want.target)) ? String(want.target) : me, folder: typed, folders, to: 'pc' };
 }
 
 export function loadWeekly(cities: { id: number; name: string }[], day: string, want?: unknown): PickArgs {
@@ -56,12 +61,20 @@ export function view(tool: string, a: PickArgs, today: string): View {
       for (let i = 0; i < cityRow.length; i += 3) rows.push(cityRow.slice(i, i + 3));
       rows.push([['main', '메인도로'], ['alley', '골목길']].map(([k, l]) => ({ text: `${a.tabs?.includes(k) ? '✅' : '⬜'} ${l}`, callback_data: `k:r${k}` })));
     }
+    const chat = a.to === 'chat';
+    rows.push([{ text: `${chat ? '🔘' : '⚪'} 💬 이 채팅으로`, callback_data: 'k:wc' }, { text: `${chat ? '⚪' : '🔘'} 🖥 PC로`, callback_data: 'k:wp' }]);
     const people = (a.people ?? []).map((n, i) => ({ text: `${n === a.target ? '🖥' : '⚪'} ${n}`, callback_data: `k:p${i}` }));
-    if (people.length > 1) for (let i = 0; i < people.length; i += 3) rows.push(people.slice(i, i + 3));
+    if (!chat) {
+      rows.push([{ text: `${a.folder ? '⚪' : '🔘'} 업로더 폴더(항목별)`, callback_data: 'k:f0' }]);
+      (a.folders ?? []).forEach((f, i) => rows.push([{ text: `${a.folder === f ? '🔘' : '⚪'} 📁 ${f}`.slice(0, 60), callback_data: `k:f${i + 1}` }]));
+      if (people.length > 1) for (let i = 0; i < people.length; i += 3) rows.push(people.slice(i, i + 3));
+    }
     rows.push([{ text: '받기', callback_data: 'k:go' }, { text: '취소', callback_data: 'k:no' }]);
     const what = PC_KINDS.find(([k]) => k === a.kind)?.[1] ?? '';
     const extra = a.kind === 'weekly' ? `(${a.cities?.find((c) => c.id === a.city)?.name ?? ''} · ${(a.tabs ?? []).map((k) => (k === 'main' ? '메인도로' : '골목길')).join('·') || '없음'})` : '';
-    return { text: `PC로 받기 — 무엇·날짜${people.length > 1 ? '·받을 PC' : ''}를 고르고 [받기]\n${a.day} · ${what}${extra} → ${a.target} PC\n폴더: ${a.folder ?? '업로더 「받는 곳」'}`, keyboard: rows };
+    const where = chat ? '이 채팅방(파일로)' : `${a.target} PC · ${a.folder ?? '업로더 폴더(항목별)'}`;
+    const hint = !chat && !(a.folders ?? []).length ? '\n(내 폴더를 저장하려면: /받는폴더 D:\\경로)' : '';
+    return { text: `받기 — 무엇·날짜·받을 곳을 고르고 [받기]\n${a.day} · ${what}${extra} → ${where}${hint}`, keyboard: rows };
   }
   if (tool === 'weekly_shot') {
     const cityRow = (a.cities ?? []).map((c) => ({ text: `${c.id === a.city ? '🔘' : '⚪'} ${c.name}`, callback_data: `k:c${c.id}` }));
@@ -108,6 +121,14 @@ export async function apply(cands: (day: string) => Promise<Cand>, a: PickArgs, 
   if (c && a.cities?.some((x) => x.id === Number(c[1]))) return { ...a, city: Number(c[1]) };
   const k = /^k:k(etc|control|shp|weekly)$/.exec(data);
   if (k && a.people) return { ...a, kind: k[1] };
+  if ((data === 'k:wc' || data === 'k:wp') && a.people) return { ...a, to: data === 'k:wc' ? 'chat' : 'pc' };
+  const ff = /^k:f(\d+)$/.exec(data);
+  if (ff && a.people) {
+    const i = Number(ff[1]);
+    if (i === 0) return { ...a, folder: null };
+    if (a.folders?.[i - 1]) return { ...a, folder: a.folders[i - 1] };
+    return a;
+  }
   const pp = /^k:p(\d+)$/.exec(data);
   if (pp && a.people?.[Number(pp[1])]) return { ...a, target: a.people[Number(pp[1])] };
   const r = /^k:r(main|alley)$/.exec(data);

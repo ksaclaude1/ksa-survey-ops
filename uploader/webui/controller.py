@@ -193,11 +193,12 @@ def _pc_fetch(broker, job: dict, root: str) -> str:
         listing = broker.shp_list(ymd)  # 12-16: 서버는 'YYYYMMDD'만(버튼과 같게) — 'YYYY-MM-DD'면 400(SHP 1·4번)
         if not listing.get('files'):
             raise UserError(f'{day} iWizard SHP가 아직 없습니다(추출 전)')
-        dest = base or root
+        zip_path = f'{ymd}_survey_Data.zip'  # 12-17: 서버가 zip 하나만 주면(실행기 v21~) 받는 곳\SHP\ 밑(항목별 폴더), 폴더를 정했으면 그 폴더 바로 밑
+        is_zip = [f['path'] for f in listing['files']] == [zip_path]
+        dest = base or (os.path.join(root, 'SHP') if is_zip else root)
         os.makedirs(dest, exist_ok=True)
         n = _pc_pull(listing, lambda: broker.shp_list(ymd), dest, str(jid))
-        zip_path = f'{ymd}_survey_Data.zip'  # 12-17: 서버가 zip 하나만 주면(실행기 v21~) 받는 곳 바로 밑 그 파일
-        if [f['path'] for f in listing['files']] == [zip_path]:
+        if is_zip:
             return os.path.join(dest, zip_path)
         return f'{os.path.join(dest, f"{ymd}_SHP")} ({n}개)' + (' ⚠ 빠진 짝 파일 있음' if listing.get('incomplete') else '')
     if kind == 'weekly':
@@ -1986,6 +1987,8 @@ class Controller:
             if kind == 'shp' and not listing.get('files'):  # 178차: 추출 전이면 빈 폴더를 만들지 않고 안내만
                 final = {'phase': 'done', 'title': DOWNLOAD_SHP_NONE, 'tone': 'muted', 'relogin': False}
                 return
+            if kind == 'shp' and [f['path'] for f in listing['files']] == [f'{day}_survey_Data.zip']:
+                root = os.path.join(root, 'SHP')  # 12-17: zip(실행기 v21~)은 받는 곳\SHP\ — 텔레그램 /받기와 같은 자리
             result = download_day(listing, root, drive_fetch, lister, self._download_progress)
             names = list(listing.get('skipped_names') or [])
             not_on_drive = len(names) + int(listing.get('placeholders') or 0)

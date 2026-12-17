@@ -31,7 +31,7 @@ const allowed = (user: BotUser, tool: string) => (user.guest ? tool === 'weekly_
 // 버튼 글을 그리는 데 필요한 것: 위클리·PC로 받기 = 도시 목록, 나머지 = 그날 iWizard 후보
 const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) ? 'cities' : 'cands');
 
-const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', 'status', '현황', ...Object.keys(PICK_CMD)]);
+const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'status', '현황', ...Object.keys(PICK_CMD)]);
 /** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
 export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
   cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date };
@@ -171,7 +171,8 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       const day = typeof want.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(want.day) && want.day <= t ? want.day : t;
       const a = tool === 'weekly_shot' ? loadWeekly(await deps.cities!(), day, want.city_id)
         : tool === 'pc_upload' ? { ...loadWeekly([], day), target: user!.name } // 본인 PC만
-        : tool === 'pc_get' ? loadPc(await deps.cities!(), user!.name, user!.is_admin && deps.pcPeople ? await deps.pcPeople() : [], day, want)
+        : tool === 'pc_get' ? loadPc(await deps.cities!(), user!.name, user!.is_admin && deps.pcPeople ? await deps.pcPeople() : [], day,
+            { ...want, saved: user!.guest ? null : await db.rpc<string | null>('bot_folder_get', { p_owner: user!.name }).catch(() => null) })
         : await load((d) => deps.cands!(user!, d), day);
       if (Array.isArray(want.names)) a.names = a.all_names.filter((n) => (want.names as unknown[]).includes(n));
       if (Array.isArray(want.videos)) a.videos = a.all_videos.filter((n) => (want.videos as unknown[]).includes(n));
@@ -197,11 +198,25 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       if (!allowed(user, PICK_CMD[cmd]) || !deps[needs(PICK_CMD[cmd])]) return void (await reply('명령 권한이 없습니다(웹 [설정] 「텔레그램 비서」에서 [명령 가능]).'));
       return void (await openPicker(PICK_CMD[cmd], PICK_CMD[cmd] === 'pc_get' && /^[A-Za-z]:\\/.test(rest) ? { folder: rest } : {})); // /받기 D:\보고서
     }
+    // 12-17 사용자 「컴퓨터로 받으면 … 내가 텔레그램에서 따로 받을 폴더를 저장할 수 있게」: /받는폴더 D:\경로 · /받는폴더(보기) · /받는폴더 지우기
+    if (cmd === '받는폴더') {
+      if (user.guest) return void (await reply('받는 폴더 저장은 등록된 사람만 됩니다.'));
+      if (!rest) {
+        const f = await db.rpc<string | null>('bot_folder_get', { p_owner: user.name });
+        return void (await reply(f ? `저장한 받는 폴더: ${f}\n바꾸기: /받는폴더 D:\\새경로 · 지우기: /받는폴더 지우기` : '저장한 받는 폴더가 없습니다. 예: /받는폴더 D:\\텔레그램받기'));
+      }
+      if (rest === '지우기') {
+        await db.rpc('bot_folder_set', { p_owner: user.name, p_folder: null });
+        return void (await reply('저장한 받는 폴더를 지웠습니다(이제 업로더 폴더로만 받습니다).'));
+      }
+      const saved = await db.rpc<string | null>('bot_folder_set', { p_owner: user.name, p_folder: rest }).catch(() => null);
+      return void (await reply(saved ? `저장했습니다: ${saved}\n/받기 에서 [📁 ${saved}]를 고르면 그 폴더에 받습니다.` : '폴더는 D:\\텔레그램받기 처럼 드라이브부터 적어 주세요.'));
+    }
     if (cmd === 'help' || cmd === '도움말' || cmd === '목록') {
       const mine = await db.rpc<{ name: string; body: string }[]>('bot_shortcut_list', { p_owner: user.name });
       return void (await reply([
         '기본 명령(AI 없이 바로):', '/iwizard — iWizard 업로드 요청(날짜·조사자 고르기)', '/merge — ETC 병합 요청', '/n1 — N1 업로드 요청',
-        '/weekly — 위클리 지도 캡처(사진으로)', '/받기 — ETC 병합본·통제정보·SHP·위클리를 내 PC 업로더 받는 곳에(/받기 D:\보고서 = 그 폴더)', '/올리기 — 내 PC 업로더가 그날 조사DB 올리기', '/status — 오늘 현황', '', '저장: /저장 이름 내용   (예: /저장 어제 어제 계산 결과랑 실패 있는지 알려줘)', '지우기: /삭제 이름', '',
+        '/weekly — 위클리 지도 캡처(사진으로)', '/받기 — ETC 병합본·통제정보·SHP·위클리를 이 채팅으로 또는 PC(업로더 폴더·저장한 폴더)로', '/받는폴더 D:\\경로 — PC로 받을 때 고를 내 폴더 저장', '/올리기 — 내 PC 업로더가 그날 조사DB 올리기', '/status — 오늘 현황', '', '저장: /저장 이름 내용   (예: /저장 어제 어제 계산 결과랑 실패 있는지 알려줘)', '지우기: /삭제 이름', '',
         mine.length ? '내가 저장한 명령:' : '저장한 명령 없음', ...mine.map((s) => `/${s.name} — ${s.body}`),
       ].join('\n')));
     }

@@ -3,6 +3,7 @@
 --    같은 문제(출처·어디·글·자세히 — '누구'(러너 번호 등)는 빼고)는 처음 한 번만 텔레그램으로. 그 뒤로는 확인을 했든 안 했든
 --    기록의 횟수·마지막 시각만 올린다(웹 [설정] 「문제 기록」에서 보임). 알림에 [확인] 버튼 → 누르면 풀었음 표시 + 버튼 사라짐.
 --    (예전: 30분 지나면 같은 알림이 또 감 — 매일 계산마다 '제다 시트 빈 열 없음'이 반복)
+-- (3번 받는 폴더는 아래)
 -- 2) 「조사db업로더 완료 로그는 왜 안 보내줘? shp 추출 완료만 보내주고」: iWizard 업로드가 끝나 SHP 추출로 넘어갈 때
 --    "✅ 조사DB 업로드 완료"를 분명히(실행기 v21은 끝 로그 파일에 업로드 로그도 붙인다).
 alter table public.bot_outbox add column if not exists keyboard jsonb;
@@ -105,11 +106,41 @@ begin
 end;
 $$;
 
+-- 3) 「텔레그램에서 받기 요청할 때 … 컴퓨터로 받으면 업로더 지정 폴더랑, 내가 텔레그램에서 따로 받을 폴더를 저장할 수 있게」:
+--    사람마다 저장한 받는 폴더 하나(/받는폴더 D:\경로). 버튼에서 [업로더 폴더(항목별)] · [저장한 폴더]를 고른다.
+create table if not exists public.bot_folders (
+  owner text primary key references public.users(name) on update cascade on delete cascade,
+  folder text not null check (length(folder) between 3 and 260 and folder ~ '^[A-Za-z]:\\')
+);
+alter table public.bot_folders enable row level security;
+revoke all on public.bot_folders from public, anon, authenticated;
+
+create or replace function public.bot_folder_get(p_owner text)
+returns text language sql stable security definer set search_path = public as $$
+  select folder from public.bot_folders where owner = p_owner;
+$$;
+
+-- p_folder null·'' = 지움. 잘못된 경로면 bad_request
+create or replace function public.bot_folder_set(p_owner text, p_folder text)
+returns text language plpgsql security definer set search_path = public as $$
+begin
+  if nullif(trim(coalesce(p_folder, '')), '') is null then
+    delete from public.bot_folders where owner = p_owner;
+    return null;
+  end if;
+  if length(trim(p_folder)) not between 3 and 260 or trim(p_folder) !~ '^[A-Za-z]:\\' then raise exception 'bad_request'; end if;
+  insert into public.bot_folders (owner, folder) values (p_owner, trim(p_folder))
+  on conflict (owner) do update set folder = excluded.folder;
+  return trim(p_folder);
+end;
+$$;
+
 do $$
 declare
   f text;
 begin
-  foreach f in array array['app_error_report(text,text,text,text,text)', 'bot_error_resolve(bigint,text)', 'bot_outbox_take()', 'iwizard_notify()'] loop
+  foreach f in array array['app_error_report(text,text,text,text,text)', 'bot_error_resolve(bigint,text)', 'bot_outbox_take()', 'iwizard_notify()',
+                           'bot_folder_get(text)', 'bot_folder_set(text,text)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
     execute format('grant execute on function public.%s to service_role', f);
   end loop;

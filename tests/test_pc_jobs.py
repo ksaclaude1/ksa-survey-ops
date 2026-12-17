@@ -78,11 +78,13 @@ def test_each_kind_goes_to_its_place_under_root(env):
 
 
 def test_shp_zip_lands_directly_under_root(env):
-    """12-17: 실행기 v21~ 서버가 YYYYMMDD_survey_Data.zip 하나만 주면 받는 곳 바로 밑 그 파일."""
+    """12-17: 실행기 v21~ 서버가 YYYYMMDD_survey_Data.zip 하나만 주면 받는 곳\\SHP\\ 밑(항목별), 폴더를 정했으면 그 폴더 바로 밑."""
     root, b = str(env / 'dl'), B()
     b.shp_list = lambda day: {'files': [{'id': 'z', 'path': f'{day}_survey_Data.zip', 'size': 1, 'md5': 'm'}], 'access_token': 't'}
-    assert ctl._pc_fetch(b, job('shp'), root) == os.path.join(root, '20261215_survey_Data.zip')
-    assert os.path.isfile(os.path.join(root, '20261215_survey_Data.zip'))
+    assert ctl._pc_fetch(b, job('shp'), root) == os.path.join(root, 'SHP', '20261215_survey_Data.zip')
+    assert os.path.isfile(os.path.join(root, 'SHP', '20261215_survey_Data.zip'))
+    mine = str(env / 'mine')
+    assert ctl._pc_fetch(b, job('shp', folder=mine), root) == os.path.join(mine, '20261215_survey_Data.zip')
 
 
 def test_requested_folder_and_overwrite(env):

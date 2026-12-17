@@ -97,7 +97,7 @@ DOWNLOAD_CONFIRM = '{date} 조사DB·ETC를 {root} 에 받습니다'  # {date}·
 # 178차(사용자 「업로더에도 iwizard shp 내려 받을 수 있는 버튼」): 같은 받기 화면, 대상만 SHP(Drive 조사DB/shp/{날짜})
 SHP_GET = 'iWizard SHP 받기'
 DOWNLOAD_SHP_TITLE = 'iWizard SHP 내려받기'
-DOWNLOAD_SHP_CONFIRM = '{date} iWizard SHP를 {root} 에 {day}_survey_Data.zip으로 받습니다'  # 12-17 실행기 v21부터 zip 하나
+DOWNLOAD_SHP_CONFIRM = '{date} iWizard SHP를 {root}\\SHP 에 {day}_survey_Data.zip으로 받습니다'  # 12-17 실행기 v21부터 zip 하나
 DOWNLOAD_SHP_NONE = '그날 iWizard SHP가 아직 없습니다(iWizard 추출이 끝나면 생깁니다)'
 DOWNLOAD_SHP_INCOMPLETE = '일부 SHP 구성 파일(.shx·.dbf)이 Drive에 없습니다. 추출이 덜 끝났을 수 있습니다'
 DOWNLOAD_ROOT_LABEL = '받는 폴더'
