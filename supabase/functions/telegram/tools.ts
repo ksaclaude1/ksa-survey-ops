@@ -151,11 +151,13 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
       switch (tool) {
         case 'compute_request': {
           const r = await APP_ACTIONS.compute_request(ctx, { day }) as { run_id: number };
-          return `${day} 매일 계산을 요청했습니다(run ${r.run_id}). 몇 분 뒤 "계산 결과?"로 물어보세요.`;
+          await notify('compute', r.run_id);
+          return lost(`${day} 매일 계산을 요청했습니다(run ${r.run_id}). 끝나면 여기로 알려 드립니다.`);
         }
         case 'etc_merge_request':
           await ETC_MERGE_ACTIONS.etc_merge_request(ctx, { day });
-          return `${day} ETC 병합을 요청했습니다. 몇 분 뒤 끝납니다.`;
+          if (chat != null) await db.rpc('bot_set_notify_etc', { p_day: day, p_chat: chat }).catch(() => { notifyLost = true; });
+          return lost(`${day} ETC 병합을 요청했습니다. 끝나면 여기로 알려 드립니다.`);
         case 'iwizard_request': {
           let { names, videos } = args as { names?: string[]; videos?: string[] };
           if (!Array.isArray(names)) {
