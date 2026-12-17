@@ -48,6 +48,19 @@ test('12-17 대시보드 읽기: overview·dashboard = 웹과 같은 값, 폴리
   assert.equal(JSON.stringify(d).includes('polygon'), false);
   const o = await tools.readTool(admin, 'overview', {});
   assert.ok(JSON.stringify(o).includes('제다') && !JSON.stringify(o).includes('polygon'));
+
+  // 12-17 report(위클리 계산법) · docs
+  await pg.query(`update boundaries set status_auto = '완료', end_auto = '2026-12-17', rk4_length_m = 200 where bid = 'ZD_001'`);
+  const one = await tools.readTool(admin, 'report', { city_id: id }) as { city: string; computed: boolean; 누적: Record<string, string>; 그날: Record<string, unknown> };
+  assert.equal(one.city, '제다');
+  assert.equal(one.computed, false);
+  assert.deepEqual(one.누적, { 메인도로_km: '0.20', 골목길_km: '1.00', 완료_km: '1.20', 총연장_km: '2.00', 진행률: '60.0%' });
+  assert.equal(one.그날.합계_km, '1.20');
+  const all = await tools.readTool(admin, 'report', {}) as { 전체_계산_완료: boolean; 합계: Record<string, string>; 도시: unknown[] };
+  assert.equal(all.도시.length, 1);
+  assert.equal(all.합계.그날_합계_km, '1.20');
+  assert.equal(all.전체_계산_완료, false);
+  assert.match(await tools.readTool(admin, 'docs', { name: '연장' }) as string, /위클리/);
 });
 
 test('12-17 compact: 같은 모양 객체 배열만 표로, 화면용 칸은 뺀다', () => {

@@ -17,6 +17,9 @@ import type { FetchFn, Logger } from '../upload-session/google_token.ts';
 import { readQuery, readSchema, type Begin } from './reader.ts';
 import type { Pending, BotUser } from './handler.ts';
 import type { BotEnv } from './tg.ts';
+import { DOCS } from './docs.gen.ts';
+import { cityReport, km2, type CityDash, type DoneRow } from './report.ts';
+import { riyadhToday } from '../upload-session/validate.ts';
 
 type Schema = Record<string, unknown>;
 export type ToolDef = { name: string; description: string; input_schema: Schema };
@@ -29,6 +32,11 @@ export const READ_TOOLS: ToolDef[] = [
   { name: 'overview', description: '웹 대시보드 [전체] 탭과 같은 값 — 모든 도시의 KPI(총 연장·완료 연장·진행률)와 바운더리 목록. 도시 id·이름도 여기서 안다', input_schema: obj() },
   { name: 'dashboard', description: '웹 대시보드 도시 화면과 같은 값 — 그 도시의 바운더리(상태·담당·연장·완료 연장·시작/완료일·주차), 조사자, 날짜별 완료(daily·daily_done), 마지막 계산, 조사 기간, 휴무',
     input_schema: obj({ city_id: { type: 'integer' } }, ['city_id']) },
+  // 12-17(사용자 「연장은 위클리 계산법으로 통일 · 오늘 실적은 …」): 연장·진행률·실적은 코드가 계산(report.ts) — 비서는 그대로 옮긴다
+  { name: 'report', description: '연장·진행률·그날 실적(위클리 계산법, km 소수 2자리) — 도시 하나 또는 city_id 없이 전 도시. 누적(메인도로·골목길·완료·총연장·진행률)과 그날(메인도로·골목길·조사자별·완료 구역), computed false면 그날 매일 계산 전',
+    input_schema: obj({ city_id: { type: 'integer' }, day: DAY }) },
+  { name: 'docs', description: '업무 기준 문서 읽기 — 연장(숫자마다 뜻·계산식), 계획(일일 계획·투입 계획표·계획 보기), 바운더리_분배(자동 배분·재분배). 용어·규칙 질문이면 먼저 본다',
+    input_schema: obj({ name: { type: 'string', enum: Object.keys(DOCS) } }, ['name']) },
   { name: 'day_status', description: '그날 조사자별 조사DB 제출·올린 시각·rst 수·영상조사DB, 매일 계산·ETC 병합·iWizard 요청 상태(관리자만)', input_schema: obj({ day: DAY }, ['day']) },
   { name: 'iwizard_live', description: 'iWizard 실행기(회사 랩탑)가 살아 있는지, 가장 최근 iWizard 요청과 그 로그', input_schema: obj() },
   { name: 'iwizard_jobs', description: '그날 iWizard 업로드 요청 목록·상태', input_schema: obj({ day: DAY }, ['day']) },
@@ -121,6 +129,12 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
     switch (name) {
       case 'overview': return compact(await APP_ACTIONS.overview(ctx, { polygons: false }));
       case 'dashboard': return compact(await APP_ACTIONS.dashboard(ctx, { city_id: input.city_id, polygons: false }));
+      case 'report': return lengthReport(ctx, input);
+      case 'docs': {
+        const doc = DOCS[String(input.name)];
+        if (!doc) throw new HttpError(400, 'bad_request');
+        return doc;
+      }
       case 'day_status': return APP_ACTIONS.admin_day(ctx, { day: input.day });
       case 'iwizard_live': return APP_ACTIONS.iwizard_live(ctx, {});
       case 'iwizard_jobs': return APP_ACTIONS.iwizard_jobs(ctx, { day: input.day });
@@ -135,6 +149,26 @@ export function makeTools(env: BotEnv, fetchFn: FetchFn, log: Logger, begin: Beg
       case 'query': return readQuery(begin, input.sql);
     }
     throw new HttpError(400, 'bad_request');
+  }
+
+  // 12-17 report: 도시마다 대시보드(폴리곤 없이) + 그날 daily_done → report.ts. city_id 없으면 전 도시 + 합계.
+  async function lengthReport(ctx: AppCtx, input: Record<string, unknown>) {
+    const today = riyadhToday(ctx.now);
+    const day = typeof input.day === 'string' ? input.day : today;
+    const one = async (cityId: number) => {
+      const dash = await APP_ACTIONS.dashboard(ctx, { city_id: cityId, polygons: false }) as CityDash;
+      const dd = await APP_ACTIONS.daily_done_for(ctx, { city_id: cityId, day }) as { computed?: boolean; daily_done?: DoneRow[] };
+      return cityReport(dash, day, today, dd.daily_done ?? [], !!dd.computed);
+    };
+    if (input.city_id != null) return one(Number(input.city_id));
+    const ov = await APP_ACTIONS.overview(ctx, { polygons: false }) as { cities?: { id: number }[] };
+    const all = await Promise.all((ov.cities ?? []).map((c) => one(Number(c.id))));
+    const sum = (f: (r: (typeof all)[number]) => string) => km2(all.reduce((s, r) => s + Number(f(r)) * 1000, 0));
+    return {
+      day, 전체_계산_완료: all.every((r) => r.computed),
+      합계: { 누적_완료_km: sum((r) => r.누적.완료_km), 그날_메인도로_km: sum((r) => r.그날.메인도로_km), 그날_골목길_km: sum((r) => r.그날.골목길_km), 그날_합계_km: sum((r) => r.그날.합계_km) },
+      도시: all,
+    };
   }
 
   async function runCommand(user: BotUser, tool: string, args: Record<string, unknown>, chat?: number): Promise<string> {

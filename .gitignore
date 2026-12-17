@@ -17,3 +17,6 @@ node_modules/
 # 12-16 공개 전환: 내부 문서·계획 메모는 이 PC와 비공개 보관 저장소(ksa-survey-ops-archive)에만
 docs/
 .superpowers/
+
+CLAUDE.md
+.claude/
