@@ -10,7 +10,9 @@ import type { Env } from '../upload-session/auth.ts';
 import type { FetchFn, Logger } from '../upload-session/google_token.ts';
 import type { Defer } from '../upload-session/webhook.ts';
 import { riyadhToday } from '../upload-session/validate.ts';
-import { answerButton, editButtons, sendButtons, sendDocument, sendText, sendTyping, type BotEnv } from './tg.ts';
+import { answerButton, deleteMessage, editButtons, sendButtons, sendDocument, sendText, sendTyping, type BotEnv } from './tg.ts';
+import { pinRoster, verifyPin } from '../upload-session/auth.ts';
+import { makeLockout } from '../upload-session/lockout.ts';
 import { flushBot } from '../upload-session/bot_notify.ts';
 import { apply, load, loadPc, loadWeekly, PICK_TOOLS, view, type Cand, type PickArgs } from './picker.ts';
 
@@ -66,6 +68,16 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     db.rpc('app_error_report', { p_source: '텔레그램', p_who: '', p_place: place, p_message: message, p_detail: detail.slice(0, 500) })
       .catch(() => log('bot', 'report_failed'));
   const why = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 300);
+  // 12-17 1:1 로그인: 웹·업로더 login과 같은 명단·PIN 확인·잠금(5번마다 잠김, 잠길수록 길게). 모르는 이름도 틀린 PIN과 같은 답.
+  const lockout = makeLockout(db, log);
+  async function checkPin(name: string, pin: string): Promise<'ok' | 'bad' | 'locked'> {
+    const entry = (await pinRoster(env as unknown as Env, db)).get(name);
+    if (!entry) return 'bad';
+    if (!(await lockout.charge(name, deps.now?.() ?? new Date()))) return 'locked';
+    if (!(await verifyPin(entry, pin))) return 'bad';
+    await lockout.reset(name);
+    return 'ok';
+  }
 
   async function whoIs(from: TgUser, chat: { id: number; type: string; title?: string }): Promise<BotUser | null> {
     const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
@@ -95,9 +107,37 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       if (await reply(t)) await db.rpc('bot_save', { p_chat: key, p_text: t }); // 못 보낸 답은 기억에 안 남긴다
     };
 
+    // 12-17(사용자 「claude·gpt처럼 봇 채팅방에 접속해서 대화하듯이, 비밀번호는 걸려 있어야 · 연결을 더 쉽고 간편하게」):
+    // 1:1 대화방에서 이름·PIN으로 스스로 로그인 → 그때부터 그냥 대화. 단톡방에서는 PIN을 받지 않는다.
+    if (!group) {
+      const first = (text.split(/\s+/)[0] ?? '').toLowerCase();
+      if (raw.startsWith('/') && (first === 'logout' || first === '로그아웃')) {
+        await db.rpc('bot_logout', { p_tg: String(from.id) });
+        return void (await reply('로그아웃했습니다. 다시 쓰려면 이름과 PIN을 보내 주세요. 예: 홍길동 1234'));
+      }
+      const known = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
+      if (!known) {
+        const lg = /^(?:\/?(?:login|로그인)\s+)?(\S{1,30})\s+(\d{1,6})$/i.exec(raw);
+        if (!lg) {
+          return void (await reply('🔒 AI agents 비서입니다. 처음 한 번 로그인해 주세요.\n이름과 PIN(웹·업로더와 같은 번호)을 한 줄로 보내면 됩니다.\n예: 홍길동 1234\n(PIN이 든 글은 바로 지웁니다)'));
+        }
+        await deleteMessage(env, fetchFn, log, chatId, m.message_id); // PIN이 대화방에 남지 않게(못 지워도 로그인은 계속)
+        const r = await checkPin(lg[1], lg[2]);
+        if (r === 'locked') return void (await reply('여러 번 틀려 잠시 잠겼습니다. 조금 뒤 다시 보내 주세요(계속 안 되면 관리자에게).'));
+        if (r !== 'ok') return void (await reply('이름 또는 PIN이 맞지 않습니다. 웹·업로더에 로그인할 때와 같은 이름·PIN으로 보내 주세요.'));
+        const me = await db.rpc<BotUser | null>('bot_login', { p_name: lg[1], p_tg: String(from.id) }).catch((e) => {
+          if (/disabled/.test(String(e))) return 'disabled' as const;
+          throw e;
+        });
+        if (me === 'disabled') return void (await reply('관리자가 이 사람의 텔레그램 비서를 꺼 두었습니다. 관리자에게 문의해 주세요.'));
+        return void (await reply(`✅ ${lg[1]}님, 연결됐습니다. 이제 그냥 물어보세요.\n예: 오늘 현황 알려줘 · 제다 진행률은? · 내 조사DB 올려줘\n/도움말 = 바로 쓰는 명령 · /logout = 로그아웃` +
+          (me?.can_command ? '' : '\n(계산·병합·iWizard 요청 같은 명령은 관리자만 됩니다)')));
+      }
+    }
+
     if (called && /^(start|id)(@\S+)?$/i.test(text.split(/\s+/)[0] ?? '') && raw.startsWith('/')) {
       if (group) await db.rpc('bot_group_seen', { p_chat: chatId, p_title: m.chat.title ?? '' }).catch(() => false);
-      await reply(`텔레그램 ID: ${from.id}\n관리자가 웹 [설정] 「텔레그램 비서」에 이 번호를 넣으면 쓸 수 있습니다.` +
+      await reply(`텔레그램 ID: ${from.id}\n연결은 ${bot ? `@${bot} ` : '봇과의 '}1:1 대화방에서 이름과 PIN을 한 번 보내면 됩니다(예: 홍길동 1234).` +
         (group ? `\n이 단톡방(${m.chat.title ?? chatId})은 [설정] 「허가한 단톡방」에서 켜면 등록 안 한 사람도 보기 기능을 쓸 수 있습니다.` : ''));
       return;
     }
@@ -105,7 +145,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     if (!called && !answerOnly) return;
     const user = await whoIs(from, m.chat);
     if (!user) {
-      if (called) await reply(`등록되지 않은 사용자입니다. 관리자에게 텔레그램 ID ${from.id}를 알려 주세요.`);
+      if (called) await reply(`아직 연결되지 않았습니다. ${bot ? `@${bot} ` : '봇과의 '}1:1 대화방에서 이름과 PIN을 한 번 보내면 연결됩니다(예: 홍길동 1234).`);
       return;
     }
     const id = await db.rpc<number | null>('bot_seen', { p_msg_id: `${chatId}:${m.message_id}`, p_chat: key, p_text: raw || (m.caption ? `[파일] ${m.caption}` : '[파일]') });

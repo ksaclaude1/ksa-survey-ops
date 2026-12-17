@@ -55,11 +55,11 @@ test('12-16 telegram handler', async (t) => {
   assert.equal(await post({ message_id: 1, from: { id: ADMIN }, chat: { id: ADMIN, type: 'private' }, text: 'x' }, 'nope'), 401);
   assert.equal(sent.length, 0);
 
-  // /start = 내 ID(등록 전에도), 모르는 사람 = 등록 안내만
+  // 12-17: 모르는 사람 1:1 = 로그인 안내만(/start도) — 로그인 자체는 login.test.ts
   await dm(STRANGER, '/start');
-  assert.match(sent.at(-1)!.text, new RegExp(`텔레그램 ID: ${STRANGER}`));
+  assert.match(sent.at(-1)!.text, /처음 한 번 로그인해 주세요[\s\S]*홍길동 1234/);
   await dm(STRANGER, '안녕');
-  assert.match(sent.at(-1)!.text, /등록되지 않은 사용자/);
+  assert.match(sent.at(-1)!.text, /처음 한 번 로그인해 주세요/);
   assert.equal(brainCalls.length, 0);
 
   // 1:1 대화 + 같은 메시지 재전송은 한 번만

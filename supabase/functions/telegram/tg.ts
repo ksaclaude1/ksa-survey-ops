@@ -102,6 +102,11 @@ export function sendDocument(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: n
   }, false);
 }
 
+/** 12-17 로그인: PIN이 든 글을 대화방에서 지운다(1:1에서 봇은 받은 글을 48시간 안에 지울 수 있다). */
+export function deleteMessage(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number, msg: number): Promise<boolean> {
+  return call(env, fetchFn, log, 'deleteMessage', () => JSON.stringify({ chat_id: chat, message_id: msg }), true);
+}
+
 /** '입력 중…' 표시 — AI 답이 오래 걸릴 때 받았다는 것만(실패해도 그만). */
 export function sendTyping(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number): Promise<boolean> {
   return call(env, fetchFn, log, 'sendChatAction', () => JSON.stringify({ chat_id: chat, action: 'typing' }), true);

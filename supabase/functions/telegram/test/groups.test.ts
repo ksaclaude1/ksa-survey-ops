@@ -41,7 +41,7 @@ test('12-16 허가한 단톡방: 손님은 보기만', async (t) => {
   assert.match(sent.at(-1)!.text, /텔레그램 ID: 2001[\s\S]*이 단톡방\(현장팀\)은 \[설정\] 「허가한 단톡방」/);
   assert.deepEqual(await pg.query(`select chat_id::text as id, title, enabled from bot_groups`), [{ id: String(GROUP), title: '현장팀', enabled: false }]);
   await say(group, '@KsaBot 오늘 현황');
-  assert.match(sent.at(-1)!.text, /등록되지 않은 사용자/);
+  assert.match(sent.at(-1)!.text, /아직 연결되지 않았습니다/);
   assert.equal(asked.length, 0);
 
   // 관리자가 켬(app_bot_groups_set — 관리자만)
@@ -61,9 +61,9 @@ test('12-16 허가한 단톡방: 손님은 보기만', async (t) => {
   await say(group, '/weekly'); // 위클리는 됨(버튼 글)
   assert.match(sent.at(-1)!.text, /^위클리 캡처/);
 
-  await say({ id: STRANGER, type: 'private' }, '오늘 현황'); // 1:1은 그대로 등록 필요
-  assert.match(sent.at(-1)!.text, /등록되지 않은 사용자/);
+  await say({ id: STRANGER, type: 'private' }, '오늘 현황'); // 1:1은 로그인 필요(12-17)
+  assert.match(sent.at(-1)!.text, /처음 한 번 로그인해 주세요/);
   await say({ id: -55, type: 'group', title: '다른방' }, '@KsaBot 현황'); // 안 켠 방
-  assert.match(sent.at(-1)!.text, /등록되지 않은 사용자/);
+  assert.match(sent.at(-1)!.text, /아직 연결되지 않았습니다/);
   assert.equal(asked.length, 1);
 });
