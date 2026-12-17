@@ -575,6 +575,32 @@ export function openMyPin(dash) {
   dlg.showModal();
 }
 
+/** 12-17 사용자 「최대한 텔레그램 인증 최소한으로」: 누구나 [텔레그램 연결] → 한 번 쓰는 링크(10분) → 텔레그램에서 [시작] = 연결. */
+export function openTgLink() {
+  const dlg = el('dialog', 'dlg');
+  dlg.setAttribute('aria-label', '텔레그램 연결');
+  const head = el('div', 'dlg-head');
+  head.append(el('h2', null, 'AI agents 비서 — 텔레그램 연결'), button('닫기', () => dlg.close()));
+  const body = el('div', 'dlg-body');
+  body.append(el('p', 'imp-line', '링크 만드는 중…'));
+  dlg.append(head, body);
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  call('bot_link', {}, { key: 'bot_link' }).then(({ url }) => {
+    const go = el('a', 'btn primary', '텔레그램 열기');
+    go.href = url;
+    go.target = '_blank';
+    go.rel = 'noopener';
+    body.replaceChildren(
+      el('p', null, '① [텔레그램 열기] → ② 텔레그램에서 [시작](START)을 누르면 끝입니다. 이름·PIN 입력 없음.'),
+      el('p', 'field-note', '휴대폰에서 이 웹을 열고 누르는 게 가장 쉽습니다(PC에 텔레그램이 깔려 있으면 PC에서 눌러도 같은 계정이라 휴대폰에서도 됩니다). 링크는 10분 안에 한 번만 쓸 수 있습니다.'),
+      go);
+  }, (e) => {
+    body.replaceChildren(el('p', 'dlg-msg', apiErrorText(e, { bot_not_configured: '텔레그램 봇 설정이 아직 없습니다 — 관리자에게 알려 주세요' })));
+  });
+}
+
 /** 12-08 사용자 「iwizard 업로드 완료 … 지정한 사람한테만」: 체크한 사람의 업로더에만 완료 알림(10분마다 공지와 같이 묻는다). */
 function iwizardNotifyField() {
   return pickNamesField({ label: 'iWizard 완료 알림', aria: 'iWizard 완료 알림 받을 사람', action: 'iwizard_notify',

@@ -32,7 +32,7 @@ test('12-17 텔레그램 1:1 로그인(이름·PIN) → 대화', async (t) => {
   const users = async () => pg.query(`select name, tg_id, can_command from bot_users order by name`);
 
   await say(ME, '안녕');
-  assert.match(last(), /처음 한 번 로그인해 주세요/);
+  assert.match(last(), /처음 한 번만 연결해 주세요[\s\S]*\[텔레그램 연결\]/);
   await say(ME, '조사자 9999');
   assert.match(last(), /이름 또는 PIN이 맞지 않습니다/);
   assert.deepEqual(sent.filter((s) => s.method === 'deleteMessage').map((s) => s.body.message_id), [2]); // PIN 글은 틀려도 지움
@@ -52,17 +52,28 @@ test('12-17 텔레그램 1:1 로그인(이름·PIN) → 대화', async (t) => {
   assert.match(last(), /✅ 관리님, 연결됐습니다/);
   assert.ok(!/관리자만/.test(last()));
 
-  // PIN이 바뀌면 다시 로그인
+  // PIN이 바뀌어도 그대로(다시 로그인 안 함)
   await pg.query(`update users set pin_entry = $1 where name = '조사자'`, [await pinEntry('4321')]);
   await say(ME, '현황');
-  assert.match(last(), /처음 한 번 로그인해 주세요/);
-  assert.equal(asked.length, 1);
-  await say(ME, '조사자 4321');
-  assert.match(last(), /연결됐습니다/);
+  assert.equal(asked.length, 2);
 
   // /logout
   await say(ME, '/logout');
   assert.match(last(), /로그아웃했습니다/);
+  assert.deepEqual((await users() as { name: string }[]).map((u) => u.name), ['관리']);
+
+  // 웹 [텔레그램 연결] 링크 = /start 토큰 → 입력 없이 연결, 한 번만, 10분
+  const TOK = 'a'.repeat(32);
+  await pg.query(`select app_bot_link('조사자', $1)`, [TOK]);
+  await say(ME, `/start ${TOK}`);
+  assert.match(last(), /✅ 조사자님, 연결됐습니다/);
+  await say(ME, '/logout');
+  await say(ME, `/start ${TOK}`);
+  assert.match(last(), /지났거나 이미 쓰였습니다/);
+  await pg.query(`select app_bot_link('조사자', $1)`, [TOK]);
+  await pg.query(`update bot_link_tokens set created_at = now() - interval '11 minutes'`);
+  await say(ME, `/start ${TOK}`);
+  assert.match(last(), /지났거나 이미 쓰였습니다/);
   assert.deepEqual((await users() as { name: string }[]).map((u) => u.name), ['관리']);
 
   // 5번 틀리면 잠김(웹 로그인과 같은 잠금)

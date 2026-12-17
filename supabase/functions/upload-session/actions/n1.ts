@@ -102,6 +102,14 @@ export const N1_ACTIONS:Record<string, (ctx: AppCtx, body: Record<string, unknow
     if (!Array.isArray(ids) || ids.length > 100 || ids.some((x) => typeof x !== 'number' || !Number.isSafeInteger(x))) throw new HttpError(400, 'bad_request');
     return ctx.db.rpc('app_bot_groups_set', { p_actor: ctx.name, p_enabled: ids });
   },
+  // 12-17 사용자 「최대한 텔레그램 인증 최소한으로」: 웹에 로그인한 사람 누구나 — 한 번 쓰는 연결 링크(10분). 텔레그램에서 [시작]만 누르면 연결.
+  async bot_link(ctx) {
+    const bot = String((ctx.env as unknown as { TG_BOT_USERNAME?: string }).TG_BOT_USERNAME ?? '').replace(/^@/, '');
+    if (!/^\w{3,64}$/.test(bot)) throw new HttpError(503, 'bot_not_configured');
+    const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_');
+    await ctx.db.rpc('app_bot_link', { p_actor: ctx.name, p_token: token });
+    return { url: `https://t.me/${bot}?start=${token}`, bot };
+  },
   bot_users_get(ctx) {
     return ctx.db.rpc('app_bot_users_get', { p_actor: ctx.name });
   },

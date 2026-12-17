@@ -2,7 +2,7 @@
 // 좁은 폭(<1024)은 41차 그대로 윗줄([메뉴]·도시 고르기) + 서랍(#app-side — 같은 요소가 넓은 폭에선 막대 안 한 줄).
 import { el, button, lineIcon } from './dom.js';
 import { openCitySettings } from './city_settings.js';
-import { openMyPin } from './admin.js';
+import { openMyPin, openTgLink } from './admin.js';
 import { openNotices, hasNewNotice, seenNoticeId } from './notices.js';
 import { ALL } from '../lib/hash.js';
 import { APP_VERSION } from '../version.js';
@@ -52,6 +52,7 @@ const ICONS = {
   logout: 'M6 14H3.5a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1H6M10.5 11.5 14 8l-3.5-3.5M14 8H6',
   plus: 'M8 3v10M3 8h10',
   bell: 'M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14a1.5 1.5 0 0 0 3 0',
+  send: 'M14 2 7 9M14 2l-4.5 12-2.5-5-5-2.5z',
 };
 function topButton(text, onClick, icon, cls = '') {
   const b = button('', onClick, `side-link${cls}`);
@@ -92,7 +93,7 @@ function markNotice(target = host) {
 
 function sideFoot(me, onLogout, onMyPin) {
   const links = el('div', 'side-links');
-  links.append(noticeButton(me));
+  links.append(noticeButton(me), topButton('텔레그램 연결', () => openTgLink(), 'send')); // 12-17 누구나 — AI agents 비서 한 번에 연결
   // 6차 D: [시트에서 도시 만들기] — 조사가 끝난 도시를 구글 시트 현황만으로(지도 없이). 60차: 도시 줄 밖, 관리 단추 맨 앞
   if (me.is_admin) links.append(topButton('시트에서 도시 만들기', () => onSheetCity(), 'sheet'), topButton('사용자 관리', () => onUsers(), 'users'), topButton('설정', () => onSettings(), 'sliders'));
   // 6차 A: 소유자(admin)는 숨은 계정이라 [사용자 관리]에 자기 줄이 없다 — 자기 PIN은 여기서.

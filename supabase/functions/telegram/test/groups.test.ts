@@ -62,7 +62,7 @@ test('12-16 허가한 단톡방: 손님은 보기만', async (t) => {
   assert.match(sent.at(-1)!.text, /^위클리 캡처/);
 
   await say({ id: STRANGER, type: 'private' }, '오늘 현황'); // 1:1은 로그인 필요(12-17)
-  assert.match(sent.at(-1)!.text, /처음 한 번 로그인해 주세요/);
+  assert.match(sent.at(-1)!.text, /처음 한 번만 연결해 주세요/);
   await say({ id: -55, type: 'group', title: '다른방' }, '@KsaBot 현황'); // 안 켠 방
   assert.match(sent.at(-1)!.text, /아직 연결되지 않았습니다/);
   assert.equal(asked.length, 1);

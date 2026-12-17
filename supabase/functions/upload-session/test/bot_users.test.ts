@@ -51,3 +51,27 @@ test('12-16 bot_users: 관리자만 · 번호 정리 · 명령은 관리자만 �
   assert.equal((await byTg('501234567')).v, null); // 비활성 사람은 답 안 함
   assert.equal((await call(admin, { action: 'bot_users_set', rows: [{ ...s, can_command: false }] })).status, 200); // 줄은 남길 수 있다
 });
+
+test('12-17 bot_link: 웹에 로그인한 누구나 한 번 쓰는 텔레그램 연결 링크', async (t) => {
+  resetTokenCache();
+  const drive = new FakeDrive();
+  const pg = await makePg(drive.fetch);
+  t.after(() => pg.close());
+  const eS = await pinEntry('2222', 'cd'.repeat(16));
+  const base: Env = { ...env(), SURVEYOR_PINS: JSON.stringify({ 조사자: eS }) };
+  const call = async (e: Env, action = 'bot_link') => {
+    const h = makeHandler(e, pg.fetch, () => new Date('2026-12-17T09:00:00Z'), () => {});
+    const res = await h(new Request('https://x.test/', { method: 'POST', headers: { Authorization: `Bearer ${await tokenFor(e, '조사자', eS)}` }, body: JSON.stringify({ action }) }));
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  await call(base, 'me');
+  assert.equal((await call(base)).status, 503); // 봇 이름 비밀값 없음
+  const e = { ...base, TG_BOT_USERNAME: '@KsaBot' } as Env;
+  const a = await call(e);
+  assert.equal(a.status, 200);
+  assert.match(a.json.url, /^https:\/\/t\.me\/KsaBot\?start=[A-Za-z0-9_-]{32}$/);
+  const b = await call(e);
+  assert.notEqual(a.json.url, b.json.url);
+  const rows = await pg.query(`select name, token from bot_link_tokens`) as { name: string; token: string }[];
+  assert.deepEqual(rows, [{ name: '조사자', token: b.json.url.split('=')[1] }]); // 새로 누르면 앞 링크는 끝
+});

@@ -79,6 +79,9 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     return 'ok';
   }
 
+  const welcome = (me: BotUser) => `✅ ${me.name}님, 연결됐습니다. 이제 그냥 물어보세요.\n예: 오늘 현황 알려줘 · 제다 진행률은? · 내 조사DB 올려줘\n/도움말 = 바로 쓰는 명령 · /logout = 로그아웃` +
+    (me.can_command ? '' : '\n(계산·병합·iWizard 요청 같은 명령은 관리자만 됩니다)');
+
   async function whoIs(from: TgUser, chat: { id: number; type: string; title?: string }): Promise<BotUser | null> {
     const user = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
     if (chat.type === 'private') return user;
@@ -115,11 +118,22 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
         await db.rpc('bot_logout', { p_tg: String(from.id) });
         return void (await reply('로그아웃했습니다. 다시 쓰려면 이름과 PIN을 보내 주세요. 예: 홍길동 1234'));
       }
+      // 웹 [텔레그램 연결] 링크(t.me/봇?start=토큰) → [시작] 한 번 = 연결(입력 없음)
+      const link = /^\/start(?:@\S+)?\s+([A-Za-z0-9_-]{32,64})$/.exec(raw);
+      if (link) {
+        const me = await db.rpc<BotUser | null>('bot_link_claim', { p_token: link[1], p_tg: String(from.id) }).catch((e) => {
+          if (/disabled/.test(String(e))) return 'disabled' as const;
+          throw e;
+        });
+        if (me === 'disabled') return void (await reply('관리자가 이 사람의 텔레그램 비서를 꺼 두었습니다. 관리자에게 문의해 주세요.'));
+        if (!me) return void (await reply('연결 링크가 지났거나 이미 쓰였습니다. 웹에서 [텔레그램 연결]을 다시 눌러 주세요.'));
+        return void (await reply(welcome(me)));
+      }
       const known = await db.rpc<BotUser | null>('bot_user_by_tg', { p_tg: String(from.id) });
       if (!known) {
         const lg = /^(?:\/?(?:login|로그인)\s+)?(\S{1,30})\s+(\d{1,6})$/i.exec(raw);
         if (!lg) {
-          return void (await reply('🔒 AI agents 비서입니다. 처음 한 번 로그인해 주세요.\n이름과 PIN(웹·업로더와 같은 번호)을 한 줄로 보내면 됩니다.\n예: 홍길동 1234\n(PIN이 든 글은 바로 지웁니다)'));
+          return void (await reply('🔒 AI agents 비서입니다. 처음 한 번만 연결해 주세요.\n· 가장 쉬운 방법: 웹에서 [텔레그램 연결] 누르기 → 여기서 [시작]\n· 또는 이름과 PIN(웹·업로더와 같은 번호)을 한 줄로 보내기. 예: 홍길동 1234\n(PIN이 든 글은 바로 지웁니다)'));
         }
         await deleteMessage(env, fetchFn, log, chatId, m.message_id); // PIN이 대화방에 남지 않게(못 지워도 로그인은 계속)
         const r = await checkPin(lg[1], lg[2]);
@@ -130,14 +144,13 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
           throw e;
         });
         if (me === 'disabled') return void (await reply('관리자가 이 사람의 텔레그램 비서를 꺼 두었습니다. 관리자에게 문의해 주세요.'));
-        return void (await reply(`✅ ${lg[1]}님, 연결됐습니다. 이제 그냥 물어보세요.\n예: 오늘 현황 알려줘 · 제다 진행률은? · 내 조사DB 올려줘\n/도움말 = 바로 쓰는 명령 · /logout = 로그아웃` +
-          (me?.can_command ? '' : '\n(계산·병합·iWizard 요청 같은 명령은 관리자만 됩니다)')));
+        return void (await reply(welcome(me ?? { name: lg[1], is_admin: false, can_command: false })));
       }
     }
 
     if (called && /^(start|id)(@\S+)?$/i.test(text.split(/\s+/)[0] ?? '') && raw.startsWith('/')) {
       if (group) await db.rpc('bot_group_seen', { p_chat: chatId, p_title: m.chat.title ?? '' }).catch(() => false);
-      await reply(`텔레그램 ID: ${from.id}\n연결은 ${bot ? `@${bot} ` : '봇과의 '}1:1 대화방에서 이름과 PIN을 한 번 보내면 됩니다(예: 홍길동 1234).` +
+      await reply(`텔레그램 ID: ${from.id}\n연결은 웹에서 [텔레그램 연결]을 누르거나, ${bot ? `@${bot} ` : '봇과의 '}1:1 대화방에서 이름과 PIN을 한 번 보내면 됩니다(예: 홍길동 1234).` +
         (group ? `\n이 단톡방(${m.chat.title ?? chatId})은 [설정] 「허가한 단톡방」에서 켜면 등록 안 한 사람도 보기 기능을 쓸 수 있습니다.` : ''));
       return;
     }
@@ -145,7 +158,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     if (!called && !answerOnly) return;
     const user = await whoIs(from, m.chat);
     if (!user) {
-      if (called) await reply(`아직 연결되지 않았습니다. ${bot ? `@${bot} ` : '봇과의 '}1:1 대화방에서 이름과 PIN을 한 번 보내면 연결됩니다(예: 홍길동 1234).`);
+      if (called) await reply(`아직 연결되지 않았습니다. 웹에서 [텔레그램 연결]을 누르거나, ${bot ? `@${bot} ` : '봇과의 '}1:1 대화방에서 이름과 PIN을 한 번 보내면 연결됩니다(예: 홍길동 1234).`);
       return;
     }
     const id = await db.rpc<number | null>('bot_seen', { p_msg_id: `${chatId}:${m.message_id}`, p_chat: key, p_text: raw || (m.caption ? `[파일] ${m.caption}` : '[파일]') });
