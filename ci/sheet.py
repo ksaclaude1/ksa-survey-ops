@@ -121,7 +121,9 @@ def write_city(sheets, sheet_id: str, city: str, rows: list[dict], daily: dict, 
     title = tab_title or city
     titles = [s['properties']['title'] for s in sheets.meta(sheet_id).get('sheets', [])]
     if title not in titles:
-        return [f'시트 탭 없음({title}) — 시트 기록 건너뜀']
+        # 12-17(사용자 「아직 메카 하지도 않고 데이터 업로드도 안 하는데 왜 오류를 줘」): 아직 시작 안 한 도시(일일 거리 없음)가
+        # 탭이 없는 건 정상 — 조용히 건너뛴다. 탭 이름을 정해 뒀는데 없거나, 조사 기록이 생겼는데 탭이 없을 때만 알린다.
+        return [f'시트 탭 없음({title}) — 시트 기록 건너뜀'] if (tab_title or daily) else []
     tab = "'" + title.replace("'", "''") + "'"
     grid = sheets.get(sheet_id, tab)
     data, warnings = plan(grid, tab, rows, daily, users)

@@ -51,6 +51,14 @@ ROW = {'bid': 'RY_99_001', 'assignee': '조사자1', 'length_km': 12.04, 'status
        'end': '2026-11-05'}
 
 
+def test_missing_tab_quiet_for_city_not_started():
+    """12-17: 조사 기록 없는 도시(메카처럼 아직 시작 전)는 탭이 없어도 경고 없음 — 탭 이름을 정해 뒀으면 경고."""
+    s = FakeSheets({'리야드': _grid()})
+    assert write_city(s, 'sid', '메카', [ROW], {}) == []
+    assert write_city(s, 'sid', '메카', [ROW], {}, tab_title='메카탭')[0].startswith('시트 탭 없음(메카탭)')
+    assert s.calls == []
+
+
 def test_missing_tab_warns_no_write():
     s = FakeSheets({'다른도시': _grid()})
     w = write_city(s, 'sid', '리야드', [ROW], {('2026-11-05', '조사자1'): 50.0})
