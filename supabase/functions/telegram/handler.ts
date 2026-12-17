@@ -10,7 +10,7 @@ import type { Env } from '../upload-session/auth.ts';
 import type { FetchFn, Logger } from '../upload-session/google_token.ts';
 import type { Defer } from '../upload-session/webhook.ts';
 import { riyadhToday } from '../upload-session/validate.ts';
-import { answerButton, deleteMessage, editButtons, sendButtons, sendDocument, sendText, sendTyping, type BotEnv } from './tg.ts';
+import { answerButton, deleteMessage, editButtons, sendButtons, sendDocument, sendText, sendTyping, setCommands, type BotEnv } from './tg.ts';
 import { pinRoster, verifyPin } from '../upload-session/auth.ts';
 import { makeLockout } from '../upload-session/lockout.ts';
 import { flushBot } from '../upload-session/bot_notify.ts';
@@ -26,6 +26,20 @@ export type Brain = (ctx: { user: BotUser; history: Turn[]; text: string }) => P
 export type RunCommand = (user: BotUser, tool: string, args: Record<string, unknown>, chat?: number) => Promise<string>;
 const PICK_CMD: Record<string, string> = { iwizard: 'iwizard_request', merge: 'etc_merge_request', '병합': 'etc_merge_request', n1: 'n1_request', weekly: 'weekly_shot', '위클리': 'weekly_shot',
   '받기': 'pc_get', get: 'pc_get', pc: 'pc_get', '올리기': 'pc_upload', upload: 'pc_upload' };
+// 12-17 사용자 「/ 메뉴에 /받는폴더·/도움말 등」: 입력창 / 메뉴 — 텔레그램은 영어 소문자·숫자·_만 받아서 영어 이름으로.
+// 함수가 켜질 때(2분마다 깨우는 ksa_tick) 한 번 맞춘다 — 봇 토큰을 사람이 다룰 필요 없음.
+export const MENU: { command: string; description: string }[] = [
+  { command: 'help', description: '명령 전체 도움말 (= /도움말)' },
+  { command: 'status', description: '오늘 현황 (= /현황)' },
+  { command: 'get', description: '파일 받기 — 채팅으로 또는 PC로 (= /받기)' },
+  { command: 'folder', description: 'PC로 받을 내 폴더 저장·보기 (= /받는폴더)' },
+  { command: 'upload', description: '내 PC 업로더가 조사DB 올리기 (= /올리기)' },
+  { command: 'weekly', description: '위클리 지도 캡처 사진 (= /위클리)' },
+  { command: 'iwizard', description: 'iWizard 업로드 요청 (관리자)' },
+  { command: 'merge', description: 'ETC 병합 요청 (= /병합, 관리자)' },
+  { command: 'n1', description: 'N1 업로드 요청 (관리자)' },
+  { command: 'logout', description: '이 텔레그램 연결 끊기 (= /로그아웃)' },
+];
 // /도움말 — 명령이 늘면 여기에도 적는다(12-17 사용자 「'/' 명령어 전부 '/도움말'에 자세하게」)
 export const HELP = [
   '📖 AI agents 비서 — 명령 전체',
@@ -40,7 +54,7 @@ export const HELP = [
   '   · [💬 이 채팅으로] = 이 방에 파일로(50MB 넘으면 PC로)',
   '   · [🖥 PC로] = 업로더가 받음 — [업로더 폴더(항목별)]: 받는 곳\\ETC · \\통제정보 · \\SHP · \\위클리 / [📁 저장한 폴더]: 그 폴더 바로 밑',
   '   · /받기 D:\\보고서 = 이번만 그 폴더로. 관리자는 받을 PC(다른 사람)도 고를 수 있음',
-  '/받는폴더 D:\\경로 — PC로 받을 때 고를 내 폴더 저장(한 개). /받는폴더 = 보기 · /받는폴더 지우기 = 지움',
+  '/받는폴더 D:\\경로 (= /folder) — PC로 받을 때 고를 내 폴더 저장(한 개). /받는폴더 = 보기 · /받는폴더 지우기 = 지움',
   '/올리기 (= /upload) — 내 PC 업로더가 그날 조사DB 올리기(14일 안, 본인 PC만). 올리기와 그 매일 계산이 끝나면 한 번에 알림',
   '',
   '━ 확인 ━',
@@ -67,7 +81,7 @@ const allowed = (user: BotUser, tool: string) => (user.guest ? tool === 'weekly_
 // 버튼 글을 그리는 데 필요한 것: 위클리·PC로 받기 = 도시 목록, 나머지 = 그날 iWizard 후보
 const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', 'pc_upload'].includes(tool) ? 'cities' : 'cands');
 
-export const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'status', '현황', ...Object.keys(PICK_CMD)]);
+export const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'folder', 'status', '현황', ...Object.keys(PICK_CMD)]);
 /** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
 export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
   cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date };
@@ -106,6 +120,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
   const why = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 300);
   // 12-17 1:1 로그인: 웹·업로더 login과 같은 명단·PIN 확인·잠금(5번마다 잠김, 잠길수록 길게). 모르는 이름도 틀린 PIN과 같은 답.
   const lockout = makeLockout(db, log);
+  let menuSet = false; // / 메뉴를 이 함수(인스턴스)에서 이미 맞췄는지
   async function checkPin(name: string, pin: string): Promise<'ok' | 'bad' | 'locked'> {
     const entry = (await pinRoster(env as unknown as Env, db)).get(name);
     if (!entry) return 'bad';
@@ -235,7 +250,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       return void (await openPicker(PICK_CMD[cmd], PICK_CMD[cmd] === 'pc_get' && /^[A-Za-z]:\\/.test(rest) ? { folder: rest } : {})); // /받기 D:\보고서
     }
     // 12-17 사용자 「컴퓨터로 받으면 … 내가 텔레그램에서 따로 받을 폴더를 저장할 수 있게」: /받는폴더 D:\경로 · /받는폴더(보기) · /받는폴더 지우기
-    if (cmd === '받는폴더') {
+    if (cmd === '받는폴더' || cmd === 'folder') {
       if (user.guest) return void (await reply('받는 폴더 저장은 등록된 사람만 됩니다.'));
       if (!rest) {
         const f = await db.rpc<string | null>('bot_folder_get', { p_owner: user.name });
@@ -412,6 +427,10 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     // 12-17: pg_cron(ops_cron, 20261217000600)이 2분마다 깨움 — 쌓인 알림 보내기(밤에도). 비밀값은 위에서 이미 확인.
     if (update?.ksa_tick === true) {
       deps.defer(flushBot(db, env as unknown as Env, fetchFn, log));
+      if (!menuSet) { // 이 함수가 켜진 뒤 한 번 / 메뉴를 코드와 맞춘다(실패하면 다음에 다시)
+        menuSet = true;
+        deps.defer(setCommands(env, fetchFn, log, MENU).then((ok) => { if (!ok) menuSet = false; }));
+      }
       return new Response('ok', { status: 200 });
     }
     const m = update?.message; // 수정·채널 등 다른 업데이트는 무시

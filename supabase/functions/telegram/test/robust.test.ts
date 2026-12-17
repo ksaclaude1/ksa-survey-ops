@@ -62,6 +62,9 @@ test('12-17 텔레그램 점검: AI 실패 안내·알림 깨움·버튼 글 유
   const bad = await h(new Request('https://x.test/', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 'nope' }, body: '{"ksa_tick":true}' }));
   assert.equal(bad.status, 401);
   await post({ ksa_tick: true });
-  assert.deepEqual(sent.slice(before).map((s) => s.text), ['밤 알림']);
+  assert.deepEqual(sent.slice(before).filter((s) => s.method !== 'setMyCommands').map((s) => s.text), ['밤 알림']);
+  assert.equal(sent.slice(before).filter((s) => s.method === 'setMyCommands').length, 1); // 12-17 / 메뉴는 켜진 뒤 한 번
+  await post({ ksa_tick: true });
+  assert.equal(sent.slice(before).filter((s) => s.method === 'setMyCommands').length, 1);
   assert.equal(((await pg.query(`select count(*)::int as n from bot_outbox`))[0] as { n: number }).n, 0);
 });

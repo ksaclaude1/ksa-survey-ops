@@ -103,6 +103,11 @@ export function sendDocument(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: n
 }
 
 /** 12-17 로그인: PIN이 든 글을 대화방에서 지운다(1:1에서 봇은 받은 글을 48시간 안에 지울 수 있다). */
+/** 12-17: 입력창 / 메뉴(영어 소문자·숫자·_만 됨 — 한글 명령은 메뉴에 못 넣는다). */
+export function setCommands(env: BotEnv, fetchFn: FetchFn, log: Logger, commands: { command: string; description: string }[]): Promise<boolean> {
+  return call(env, fetchFn, log, 'setMyCommands', () => JSON.stringify({ commands }), true);
+}
+
 export function deleteMessage(env: BotEnv, fetchFn: FetchFn, log: Logger, chat: number, msg: number): Promise<boolean> {
   return call(env, fetchFn, log, 'deleteMessage', () => JSON.stringify({ chat_id: chat, message_id: msg }), true);
 }
