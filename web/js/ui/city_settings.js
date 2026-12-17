@@ -408,8 +408,10 @@ export function openCitySettings(dash) {
     });
   }
 
-  // 12-17 「도시별로 투입 조사자를 지정 … 현장 조사, 영상 조사로 나눠서」: 명단이 있으면 대시보드 조사자 목록이 현장 명단만.
-  // 현장 = 조사자 계정만(서버가 본다), 영상 = 계정 없는 이름도. 저장·삭제 응답(그 도시 명단 전체)으로 표를 다시 그린다.
+  // 12-17 「도시별로 투입 조사자를 지정 … 현장 조사, 영상 조사로 나눠서」 → 「좌우로 사각형 요소 배치해서 왼쪽에서 오른쪽으로 옮길 수 있게」
+  // 왼쪽 = 아직 안 넣은 조사자, 오른쪽 = 현장 조사 · 영상 조사 두 칸(높이 고정, 넘치면 그 칸만 스크롤). 누르면 고르기(여러 명),
+  // 가운데 버튼으로 옮기기, 두 번 누르기 = 바로 옮기기(왼쪽 → 현장, 오른쪽 → 빼기), 끌어서 칸 사이로도. 현장 = 조사자 계정만(서버가 본다),
+  // 영상 = 계정 없는 이름도(직접 입력). 저장·삭제 응답(그 도시 명단 전체)으로 다시 그린다.
   function membersSection() {
     const sec = el('section', 'dlg-step');
     const msg = msgLine();
@@ -418,73 +420,149 @@ export function openCitySettings(dash) {
       msg.textContent = text;
     };
     const errText = (e) => apiErrorText(e, {
-      forbidden: '관리자만 할 수 있습니다', not_found: '도시나 그 줄을 찾을 수 없습니다', conflict: '이 도시에 이미 있는 이름입니다',
-      bad_request: '현장 조사는 사용자 목록의 조사자만 넣을 수 있습니다', fallback: '저장하지 못했습니다',
+      forbidden: '관리자만 할 수 있습니다', not_found: '도시나 그 사람을 찾을 수 없습니다', conflict: '이 도시에 이미 있는 이름입니다',
+      bad_request: '현장 조사에는 사용자 목록의 조사자만 넣을 수 있습니다', fallback: '저장하지 못했습니다',
     });
     sec.append(el('h3', null, '조사자 현황'));
     if (!Array.isArray(dash.members)) {
       sec.append(el('p', 'lab', '서버(upload-session) 배포 뒤에 쓸 수 있습니다'));
       return sec;
     }
-    const KINDS = [['field', '현장 조사'], ['video', '영상 조사']];
-    const kindSelect = (value) => {
-      const s = el('select');
-      for (const [v, t] of KINDS) s.append(new Option(t, v, false, v === value));
-      return s;
-    };
-    const list = el('datalist');
-    list.id = 'city-members-names';
-    for (const n of dash.surveyors_all ?? []) list.append(new Option(n, n));
-    const table = el('div', 'city-members');
-    const run = async (action, body, done) => {
-      say('');
-      try {
-        draw(await call(action, { city_id: city.id, ...body }, { key: action }));
-        say(done, true);
-      } catch (e) {
-        say(errText(e));
-      }
-    };
-    const row = (m) => {
-      const r = el('div', 'dlg-actions');
-      const name = el('input');
-      name.type = 'text';
-      name.value = m.name;
-      name.maxLength = 30;
-      name.setAttribute('list', list.id);
-      name.setAttribute('aria-label', '이름');
-      const kind = kindSelect(m.kind);
-      kind.setAttribute('aria-label', '구분');
-      r.append(name, kind,
-        button('저장', () => run('city_member_save', { id: m.id, name: name.value, kind: kind.value }, `${name.value.trim()} 저장했습니다`), 'btn'),
-        button('삭제', () => run('city_member_delete', { id: m.id }, `${m.name} 뺐습니다`), 'btn'));
-      return r;
-    };
-    function draw(members) {
-      const field = members.filter((m) => m.kind === 'field').length;
-      table.replaceChildren(
-        el('p', 'lab', members.length
-          ? `현장 ${field}명 · 영상 ${members.length - field}명 — 대시보드 조사자 목록은 현장 명단만 보입니다`
-          : '명단이 비어 있으면 모든 조사자가 보입니다'),
-        ...members.map(row));
-    }
-    const addName = el('input');
-    addName.type = 'text';
-    addName.maxLength = 30;
-    addName.placeholder = '이름(고르거나 직접 입력)';
-    addName.setAttribute('list', list.id);
-    addName.setAttribute('aria-label', '추가할 이름');
-    const addKind = kindSelect('field');
-    addKind.setAttribute('aria-label', '추가할 구분');
-    const add = el('div', 'dlg-actions');
-    add.append(addName, addKind, button('추가', () => {
-      if (!addName.value.trim()) return say('이름을 넣어 주세요');
-      return run('city_member_save', { name: addName.value, kind: addKind.value }, `${addName.value.trim()} 추가했습니다`).then(() => {
-        if (msg.className === 'lab') addName.value = '';
+    let members = dash.members;
+    let busy = false;
+    const picked = new Set(); // 'u:이름'(왼쪽) · 'm:id'(오른쪽)
+    const filter = el('input');
+    filter.type = 'search';
+    filter.placeholder = '이름 찾기';
+    filter.setAttribute('aria-label', '사용자 이름 찾기');
+    const box = (title, zone) => {
+      const wrap = el('div', `mem-box mem-${zone}`);
+      const head = el('div', 'mem-head');
+      const list = el('div', 'mem-list');
+      list.setAttribute('role', 'listbox');
+      list.setAttribute('aria-multiselectable', 'true');
+      list.setAttribute('aria-label', title);
+      // 끌어 놓기: 이 칸으로
+      list.addEventListener('dragover', (e) => { e.preventDefault(); list.classList.add('drop'); });
+      list.addEventListener('dragleave', () => list.classList.remove('drop'));
+      list.addEventListener('drop', (e) => {
+        e.preventDefault();
+        list.classList.remove('drop');
+        const keys = JSON.parse(e.dataTransfer.getData('text/plain') || '[]');
+        moveKeys(keys, zone);
       });
-    }, 'btn primary'));
-    draw(dash.members);
-    sec.append(list, table, add, msg);
+      wrap.append(head, list);
+      return { wrap, head, list, title };
+    };
+    const left = box('사용자', 'left');
+    const field = box('현장 조사', 'field');
+    const video = box('영상 조사', 'video');
+    left.wrap.insertBefore(filter, left.list);
+
+    const item = (key, label, onDouble) => {
+      const b = el('button', 'mem-item', label);
+      b.type = 'button';
+      b.draggable = true;
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', String(picked.has(key)));
+      b.classList.toggle('on', picked.has(key));
+      b.addEventListener('click', () => {
+        picked.has(key) ? picked.delete(key) : picked.add(key);
+        b.classList.toggle('on', picked.has(key));
+        b.setAttribute('aria-selected', String(picked.has(key)));
+        syncButtons();
+      });
+      b.addEventListener('dblclick', () => { picked.clear(); moveKeys([key], onDouble); });
+      b.addEventListener('dragstart', (e) => {
+        if (!picked.has(key)) { picked.clear(); picked.add(key); }
+        e.dataTransfer.setData('text/plain', JSON.stringify([...picked]));
+        e.dataTransfer.effectAllowed = 'move';
+      });
+      return b;
+    };
+
+    const toField = button('현장 조사 →', () => moveKeys([...picked].filter((k) => k.startsWith('u:') || isKind(k, 'video')), 'field'), 'btn sm');
+    const toVideo = button('영상 조사 →', () => moveKeys([...picked].filter((k) => k.startsWith('u:') || isKind(k, 'field')), 'video'), 'btn sm');
+    const back = button('← 빼기', () => moveKeys([...picked].filter((k) => k.startsWith('m:')), 'left'), 'btn sm');
+    const mid = el('div', 'mem-mid');
+    mid.append(toField, toVideo, back);
+    const memberOf = (k) => members.find((m) => `m:${m.id}` === k);
+    const isKind = (k, kind) => memberOf(k)?.kind === kind;
+    function syncButtons() {
+      const ks = [...picked];
+      toField.disabled = busy || !ks.some((k) => k.startsWith('u:') || isKind(k, 'video'));
+      toVideo.disabled = busy || !ks.some((k) => k.startsWith('u:') || isKind(k, 'field'));
+      back.disabled = busy || !ks.some((k) => k.startsWith('m:'));
+    }
+
+    // 여러 명을 차례로(서버는 한 명씩) — 하나가 실패해도 나머지는 계속, 끝에 한 줄로 알린다
+    async function moveKeys(keys, zone) {
+      if (busy || !keys.length) return;
+      busy = true;
+      syncButtons();
+      say('저장 중…', true);
+      let ok = 0;
+      let err = null;
+      for (const k of keys) {
+        const m = memberOf(k);
+        const name = m ? m.name : k.slice(2);
+        if ((m && zone === m.kind) || (!m && zone === 'left')) continue;
+        try {
+          members = zone === 'left'
+            ? await call('city_member_delete', { city_id: city.id, id: m.id }, { key: 'city_member_delete' })
+            : await call('city_member_save', { city_id: city.id, ...(m ? { id: m.id } : {}), name, kind: zone }, { key: 'city_member_save' });
+          ok++;
+        } catch (e) {
+          err = `${name}: ${errText(e)}`;
+        }
+      }
+      busy = false;
+      picked.clear();
+      draw();
+      if (err) say(err);
+      else say(ok ? `${ok}명 옮겼습니다` : '', true);
+    }
+
+    function draw() {
+      const inCity = new Set(members.map((m) => m.name));
+      const q = filter.value.trim();
+      const free = (dash.surveyors_all ?? []).filter((n) => !inCity.has(n) && (!q || n.includes(q)));
+      const fill = (b, rows, empty) => {
+        b.head.replaceChildren(el('span', null, b.title), el('span', 'mem-count', `${rows.length}명`));
+        b.list.replaceChildren(...(rows.length ? rows : [el('p', 'mem-empty', empty)]));
+      };
+      fill(left, free.map((n) => item(`u:${n}`, n, 'field')), q ? '찾는 이름이 없습니다' : '모두 넣었습니다');
+      const of = (kind) => members.filter((m) => m.kind === kind).map((m) => item(`m:${m.id}`, m.name, 'left'));
+      fill(field, of('field'), '비어 있으면 모든 조사자가 대시보드에 보입니다');
+      fill(video, of('video'), '영상조사DB를 올리는 사람');
+      syncButtons();
+    }
+    filter.addEventListener('input', draw);
+
+    // 계정 없는 영상 조사자 — 직접 입력
+    const typed = el('input');
+    typed.type = 'text';
+    typed.maxLength = 30;
+    typed.placeholder = '직접 입력(계정 없는 영상 조사자)';
+    typed.setAttribute('aria-label', '영상 조사자 직접 입력');
+    const addTyped = () => {
+      const n = typed.value.trim();
+      if (!n) return say('이름을 넣어 주세요');
+      if (members.some((m) => m.name === n)) return say('이 도시에 이미 있는 이름입니다');
+      typed.value = '';
+      return moveKeys([`u:${n}`], 'video');
+    };
+    typed.addEventListener('keydown', (e) => { if (e.key === 'Enter') addTyped(); });
+    const typedRow = el('div', 'mem-typed');
+    typedRow.append(typed, button('영상 조사에 추가', addTyped, 'btn sm'));
+
+    const right = el('div', 'mem-right');
+    right.append(field.wrap, video.wrap);
+    const grid = el('div', 'mem-grid');
+    grid.append(left.wrap, mid, right);
+    const hint = el('p', 'lab mem-hint', '눌러서 고르고(여러 명) 가운데 버튼 · 두 번 누르면 바로 옮김 · 끌어서 칸 사이로도 됩니다. 현장 조사 명단이 있으면 대시보드 조사자 목록은 그 사람들만.');
+    draw();
+    sec.append(hint, grid, typedRow, msg);
     return sec;
   }
 

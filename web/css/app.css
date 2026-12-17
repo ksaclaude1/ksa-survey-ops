@@ -821,6 +821,34 @@ dialog[open]::backdrop { animation: fade-in 180ms var(--ease); }
 .dlg-msg { margin: 0; font-size: 13px; }
 .dlg-msg:empty { display: none; }
 .dlg-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+/* 12-17 [도시 설정] 조사자 현황 — 왼쪽 사용자 · 가운데 버튼 · 오른쪽 현장/영상 두 칸. 높이 고정(넘치면 그 칸만 스크롤) */
+.mem-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.mem-right { display: grid; grid-template-rows: 1fr 1fr; gap: 12px; min-width: 0; }
+.mem-box { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--card); overflow: hidden; }
+.mem-left { height: 332px; }
+.mem-right .mem-box { height: 160px; }
+.mem-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: var(--raised); border-bottom: 1px solid var(--hair); font-weight: 600; font-size: 13px; }
+.mem-field .mem-head { color: var(--navy); }
+.mem-video .mem-head { color: var(--wait); }
+.mem-count { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.mem-box > input[type=search] { margin: 8px 8px 0; width: auto; min-height: 32px; }
+.mem-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.mem-list.drop { background: var(--sel); }
+.mem-item { text-align: left; padding: 6px 10px; min-height: 32px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; transition: background .15s, border-color .15s; }
+.mem-item:hover { background: var(--hover); }
+.mem-item.on { background: var(--sel); border-color: var(--navy); font-weight: 600; }
+.mem-item:focus-visible { outline: 2px solid var(--navy); outline-offset: 1px; }
+.mem-empty { margin: auto; padding: 8px; color: var(--faint); font-size: 12px; text-align: center; }
+.mem-mid { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.mem-mid .btn { white-space: nowrap; }
+.mem-typed { display: flex; gap: 8px; margin-top: 10px; }
+.mem-typed input { flex: 1; min-width: 0; }
+.mem-hint { margin: 0 0 8px; font-size: 12px; }
+@media (max-width: 600px) {
+  .mem-grid { grid-template-columns: 1fr; }
+  .mem-left { height: 220px; }
+  .mem-mid { flex-direction: row; flex-wrap: wrap; }
+}
 .period-kind { justify-content: space-between; align-items: center; }
 .imp-summary { margin: 0; font-size: 16px; font-weight: 600; }
 .imp-line { margin: 0; color: var(--muted); font-size: 13px; }
