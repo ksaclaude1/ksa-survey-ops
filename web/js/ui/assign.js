@@ -8,7 +8,7 @@
 // filterState/pending과 같은 이유로 모듈 전역.
 import { workdays, parseUTCDate, riyadhToday } from '../lib/days.js';
 import { shapeOf } from '../lib/linkgroup.js';
-import { DEFAULT_HOLIDAYS, holidaysOf } from '../lib/holidays.js';
+import { DEFAULT_HOLIDAYS, holidaysOf, isOffDay } from '../lib/holidays.js';
 import { carryOf } from '../lib/distribute.js';
 import { assignByWeeks, applyPins } from '../lib/assignweeks.js';
 // 64차 고정 배분 패널(./assignmap.js)은 대화상자를 열 때 동적 import
@@ -220,12 +220,29 @@ export function formError(rows, targetCount, cityPeriod = null, today = null) {
 }
 
 // ---- 76차: 투입 계획표 기준(sched = Map(이름 → {main, alley}), lib/workplan.js daysByName) ----
-// 그 사람 근무일 = 계획표의 그 종류 날 그대로(휴무일·제외 요일·메인도로 막힌 날을 안 뺀다 — 계획표가 진실) 중 오늘 이후 · 조사기간 안.
+// 그 사람 근무일 = 계획표의 그 종류 날(제외 요일·메인도로 막힌 날은 안 뺀다 — 계획표가 대신) 중 오늘 이후 · 조사기간 안.
+// 12-18(사용자 「조사자 스케줄 넣을 때는 휴무 적용이 안돼」): 그 도시 휴무일(휴무 요일·지정 휴무일 — [도시 설정])은 계획표 날이어도 뺀다.
 /** 계획표 날 중 배분에 쓸 날. */
 export function scheduleDaysFor(dash, list = []) {
   const p = kindPeriod(dash);
   const lo = [dash.today, p?.from].filter(Boolean).sort().at(-1);
-  return list.filter((d) => (!lo || d >= lo) && (!p?.to || d <= p.to));
+  const off = holidaysOf(dash);
+  return list.filter((d) => (!lo || d >= lo) && (!p?.to || d <= p.to) && !isOffDay(d, off));
+}
+
+/** 12-18: 계획표 날 중 도시 휴무일이라 뺀 날 수(사람마다, 오늘 이후·조사기간 안) — [{name, n}] 많은 순. 계획표가 휴무 요일에도 근무를
+ * 넣어 둔 도시(휴무 설정이 계획표와 어긋남)를 관리자가 바로 알아채게. */
+export function schedOffDropped(dash, sched) {
+  if (!sched) return [];
+  const p = kindPeriod(dash);
+  const lo = [dash.today, p?.from].filter(Boolean).sort().at(-1);
+  const off = holidaysOf(dash);
+  const out = [];
+  for (const [name, s] of sched) {
+    const n = [...(s.main ?? []), ...(s.alley ?? [])].filter((d) => (!lo || d >= lo) && (!p?.to || d <= p.to) && isOffDay(d, off)).length;
+    if (n) out.push({ name, n });
+  }
+  return out.sort((a, b) => b.n - a.n || (a.name < b.name ? -1 : 1));
 }
 
 /** 그 사람이 쓸 계획표 날 {main, alley}. */
@@ -948,7 +965,14 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
     const s = sched.summary;
     const info = el('span', 'assign-sched-info', `${mmdd(riyadhToday(new Date(sched.uploaded_at)))} 올림 · ${s.people}명 · 메인도로 ${s.main}칸 · 골목길 ${s.alley}칸 · ${mmdd(s.from)}~${mmdd(s.to)}`);
     const parts = [lab, info];
-    if (schedOn) parts.push(el('p', 'assign-note', '사람마다 계획표의 그 종류 날이 근무일입니다 — 휴무일·제외 요일과 관계없이 계획표가 기준(오늘 이후·조사기간 안의 날만). 그 날이 없는 사람은 빠집니다.'));
+    if (schedOn) {
+      parts.push(el('p', 'assign-note', '사람마다 계획표의 그 종류 날이 근무일입니다 — 제외 요일과 관계없이 계획표가 기준(오늘 이후·조사기간 안의 날만). 도시 휴무일([도시 설정])은 계획표 날이어도 쉽니다. 그 날이 없는 사람은 빠집니다.'));
+      const dropped = schedOffDropped(fullDash, sched.byName);
+      if (dropped.length) {
+        const total = dropped.reduce((s, x) => s + x.n, 0);
+        parts.push(el('p', 'assign-note assign-instr-warn', `휴무일이라 계획표에서 뺀 날 ${total}일 — ${dropped.map((x) => `${x.name} ${x.n}일`).join(' · ')}. 계획표대로 일하는 날이면 [도시 설정] 휴무일을 고치세요.`));
+      }
+    }
     schedBox.replaceChildren(...parts);
   }
   async function loadSched() {

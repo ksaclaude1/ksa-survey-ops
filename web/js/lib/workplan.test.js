@@ -66,15 +66,15 @@ test('scheduleRows · scheduleRev(순서 무관) · daysByName · scheduleSummar
   assert.deepEqual(scheduleSummary(rows), { people: 2, main: 1, alley: 2, from: '2026-11-17', to: '2026-11-19' });
 });
 
-test('planWeeks days: 계획표 날 그대로 — 휴무 요일(일·월)·제외 요일·막힌 날과 상관없이, 기간 밖은 뺀다', () => {
+test('planWeeks days: 계획표 날 — 제외 요일과는 상관없이, 기간 밖·휴무 요일(일·월)·막힌 날(지정 휴무일)은 뺀다(12-18)', () => {
   // 2026-11-15 = 일, 11-16 = 월(휴무), 11-17 = 화
   const w = planWeeks('2026-11-15', '2026-11-30', [
     { name: 'a', days: ['2026-11-14', '2026-11-15', '2026-11-17', '2026-11-24'], exclude_weekdays: [2], blocked_days: ['2026-11-17'] },
     { name: 'b', from: '2026-11-17', to: '2026-11-18' },
   ]);
   assert.deepEqual(w.map((x) => [x.start, x.end, x.dates.a, x.dates.b]), [
-    ['2026-11-15', '2026-11-15', ['2026-11-15'], []], // 일요일만 든 주(지난 화요일 주) — 휴무 요일이어도 계획표 날이라 주가 생긴다
-    ['2026-11-17', '2026-11-21', ['2026-11-17'], ['2026-11-17', '2026-11-18']],
+    // 11-15(일)은 휴무 요일, 11-17은 막힌 날(지정 휴무일) — 계획표 날이어도 쉰다. 11-17(화)은 제외 요일이지만 계획표가 대신이라 그건 안 본다
+    ['2026-11-17', '2026-11-21', [], ['2026-11-17', '2026-11-18']],
     ['2026-11-24', '2026-11-28', ['2026-11-24'], []],
   ]);
 });
@@ -84,7 +84,8 @@ test('assignByWeeks + 계획표 날: 메인도로 날만 있는 사람은 골목
   const { people } = parseSchedule(sheets[1].rows);
   const units = Array.from({ length: 60 }, (_, i) => ({ bid: `B${String(i).padStart(2, '0')}`, length_m: 1000, polygon: [[[46 + (i % 10) * 0.01, 24 + Math.floor(i / 10) * 0.01], [46.005 + (i % 10) * 0.01, 24 + Math.floor(i / 10) * 0.01], [46.005 + (i % 10) * 0.01, 24.005 + Math.floor(i / 10) * 0.01]]] }));
   const ps = people.map((p) => ({ name: p.name, days: p.alley }));
-  const res = assignByWeeks(units, ps, '2026-11-13', '2026-12-14', [0, 1]);
+  // 12-18: 휴무 요일은 계획표 날에서도 빠진다 — 이 샘플은 일·월 근무가 있어 휴무 요일 없음([])으로 계획표 그대로를 본다
+  const res = assignByWeeks(units, ps, '2026-11-13', '2026-12-14', []);
   const total = (n) => res.weeks.flatMap((w) => w.people).filter((p) => p.name === n).reduce((s, p) => s + p.assigned_m, 0);
   const days = (n) => res.weeks.flatMap((w) => w.people).filter((p) => p.name === n).reduce((s, p) => s + p.days, 0);
   assert.equal(total('맹수영'), 0);
@@ -98,5 +99,5 @@ test('assignByWeeks + 계획표 날: 메인도로 날만 있는 사람은 골목
   // 근무일 = 계획표 골목길 날 그대로(주마다 dates)
   assert.deepEqual(res.weeks.flatMap((w) => w.people.filter((p) => p.name === '최호진').flatMap((p) => p.dates)), people[1].alley);
   // 결정적 — 같은 입력이면 같은 결과
-  assert.deepEqual(assignByWeeks(units, ps, '2026-11-13', '2026-12-14', [0, 1]).items, res.items);
+  assert.deepEqual(assignByWeeks(units, ps, '2026-11-13', '2026-12-14', []).items, res.items);
 });

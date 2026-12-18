@@ -14,6 +14,7 @@ import { prjKind, shpLonLatOk, PRJ_BAD_TEXT } from '../lib/attrlen.js';
 import { splitByBytes, MAX_ROW_BYTES } from '../lib/chunk.js';
 import { fetchTxtTexts, txtFailList } from '../lib/txtfetch.js';
 import { txtPreview } from '../lib/ksatxt.js';
+import { cityHolidayField } from './holidays.js';
 
 /**
  * 47차 R1: 메인도로 등급에 골목 등급(4~9)이 있으면 그 등급은 메인이 이긴다 — [도시 설정]에 한 줄 경고.
@@ -70,7 +71,7 @@ export function openCitySettings(dash) {
   head.append(title, button('닫기', () => dlg.close()));
 
   const body = el('div', 'dlg-body dlg-step');
-  body.append(renameSection(), periodSection(), totalSection(), membersSection(), alleyLengthSection(), sheetTabSection(), videoSheetSection(), controlAmmanaSection(), networkSection(), linkCompactSection(), mainCalcSection(), deleteSection());
+  body.append(renameSection(), periodSection(), holidaySection(), totalSection(), membersSection(), alleyLengthSection(), sheetTabSection(), videoSheetSection(), controlAmmanaSection(), networkSection(), linkCompactSection(), mainCalcSection(), deleteSection());
   dlg.append(head, body);
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);
@@ -133,6 +134,14 @@ export function openCitySettings(dash) {
       }),
     );
     sec.append(line);
+    return sec;
+  }
+
+  // 12-18(사용자 「각 도시 휴무지정은 도시 설정에서」): 이 도시 휴무일(요일·지정 날짜) — 기본을 따르거나 따로
+  function holidaySection() {
+    const sec = el('section', 'dlg-step');
+    sec.id = 'city-holidays';
+    sec.append(el('h3', null, '휴무일'), cityHolidayField(dash));
     return sec;
   }
 

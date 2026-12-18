@@ -115,39 +115,30 @@ function editor(init, save, saveLabel, follow = null) {
   return box;
 }
 
+// 12-18(사용자 「각 도시 휴무지정은 도시 설정에서 할 수 있게」): 관리자 [설정]엔 모든 도시 기본만, 도시마다는 [도시 설정] cityHolidayField.
 export function holidaysAdminField(dash) {
-  const { def, own, cityId, cityName } = holidayScope(dash);
+  const { def } = holidayScope(dash);
   const wrap = el('div', 'field holidays');
-  wrap.append(el('label', null, '휴무일'));
-  const body = el('div');
-
+  wrap.append(el('label', null, '휴무일 (모든 도시 기본)'));
   const saveDefault = (value) => call('settings_set', { key: 'holidays', value }, { key: 'settings_set_holidays' });
+  wrap.append(editor(def, saveDefault, '휴무일 저장'),
+    el('p', 'field-note', '따로 정하지 않은 도시는 모두 이 휴무일을 씁니다 — 도시마다 따로는 그 도시 [도시 설정]에서'),
+    el('p', 'field-note', '바꾸면 앞으로의 배분과 화면 표시에만 쓰입니다(지난 기록은 그대로)'));
+  return wrap;
+}
+
+/** [도시 설정]의 '휴무일' 칸 — [모든 도시 기본을 따르기](켜면 null로 저장) 또는 이 도시 요일·지정 휴무일. 배분(투입 계획표 기준 포함)이 이 값을 쓴다. */
+export function cityHolidayField(dash) {
+  const { def, own, cityId, cityName } = holidayScope(dash);
+  const wrap = el('div', 'holidays');
   const saveCity = (value) => call('city_holidays_set', { city_id: cityId, value }, { key: 'city_holidays_set' });
-
-  function show(scope) {
-    if (scope !== 'city') {
-      body.replaceChildren(editor(def, saveDefault, '휴무일 저장'),
-        el('p', 'field-note', '따로 정하지 않은 도시는 모두 이 휴무일을 씁니다'));
-      return;
-    }
-    const lab = el('label', 'holiday-follow');
-    const follow = document.createElement('input');
-    follow.type = 'checkbox';
-    follow.id = 'holiday-follow';
-    follow.checked = own === null;
-    lab.append(follow, document.createTextNode(' 모든 도시 기본을 따르기'));
-    body.replaceChildren(lab, editor(own ?? def, saveCity, `${cityName} 휴무일 저장`, follow));
-  }
-
-  if (cityId !== null) {
-    const scope = el('select');
-    scope.id = 'holiday-scope';
-    scope.setAttribute('aria-label', '휴무일 적용 범위');
-    scope.append(new Option('모든 도시 기본', 'default'), new Option(`${cityName}만 따로`, 'city'));
-    scope.addEventListener('change', () => show(scope.value));
-    wrap.append(scope);
-  }
-  show('default');
-  wrap.append(body, el('p', 'field-note', '바꾸면 앞으로의 배분과 화면 표시에만 쓰입니다(지난 기록은 그대로)'));
+  const lab = el('label', 'holiday-follow');
+  const follow = document.createElement('input');
+  follow.type = 'checkbox';
+  follow.id = 'holiday-follow';
+  follow.checked = own === null;
+  lab.append(follow, document.createTextNode(` 모든 도시 기본을 따르기 (기본: ${def.weekly.map((i) => LABELS[i]).join('·') || '없음'}${def.dates.length ? ` + 지정 ${def.dates.length}일` : ''})`));
+  wrap.append(lab, editor(own ?? def, saveCity, `${cityName} 휴무일 저장`, follow),
+    el('p', 'field-note', '요일 휴무와 지정 휴무일(국경일·현장 사정 등)은 구역 자동 배분(투입 계획표 기준 포함)·일일 계획·화면 표시에 쓰입니다. 지난 기록은 그대로입니다.'));
   return wrap;
 }

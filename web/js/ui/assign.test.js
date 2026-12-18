@@ -678,7 +678,7 @@ test('b64_combined_preview_pins_per_kind', () => {
 });
 
 // ---- 76차: 투입 계획표 기준 ----
-// A = 메인도로 12/6(일 — 휴무 요일이어도 쓴다)·12/8 · 골목길 12/1~12/3, B = 골목길만 12/9~12/12, C = 계획표에 없음. 11/30(조사기간 밖)은 버린다.
+// A = 메인도로 12/6(일 — 12-18부터 휴무 요일이라 빠짐)·12/8 · 골목길 12/1~12/3, B = 골목길만 12/9~12/12, C = 계획표에 없음. 11/30(조사기간 밖)은 버린다.
 const SCHED = new Map([
   ['A', { main: ['2026-12-06', '2026-12-08'], alley: ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03'] }],
   ['B', { main: [], alley: ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'] }],
@@ -732,11 +732,11 @@ test('b76 buildPreview(골목길) + schedRows: 근무일 = 계획표 골목길 �
   assert.equal(res.people.find((p) => p.name === 'A').days, 3);
 });
 
-test('b76 buildCombinedPreview + 계획표: 메인도로 = 계획표 메인도로 날(일요일도), 골목길 = 골목길 날, 겹치지 않음', () => {
+test('b76 buildCombinedPreview + 계획표: 메인도로 = 계획표 메인도로 날(휴무 요일 일요일은 빠짐), 골목길 = 골목길 날, 겹치지 않음', () => {
   const rows = defaultRows(dashOfKind(SCHED_DASH, 'alley')).map((r) => ({ ...r, include: r.name !== 'C' }));
   const res = buildCombinedPreview(SCHED_DASH, rows, new Map(), SCHED);
   assert.ok(!res.error, res.error);
-  assert.deepEqual(res.mainDays.get('A'), ['2026-12-06', '2026-12-08']);
+  assert.deepEqual(res.mainDays.get('A'), ['2026-12-08']); // 12-18: 12/6(일)은 도시 휴무 요일
   assert.equal(res.mainDays.has('B'), false);
   assert.equal(res.main.items.length, 2);
   assert.ok(res.main.items.every((it) => it.name === 'A'));
@@ -744,7 +744,7 @@ test('b76 buildCombinedPreview + 계획표: 메인도로 = 계획표 메인도�
   noOverlap(res);
   // params: A의 main_days가 A의 from~to 안(서버 검사)
   const mp = mainParams(rows, res.mainDays, planOf(res.main));
-  assert.deepEqual(mp.people.map((p) => [p.name, p.from, p.to]), [['A', '2026-12-06', '2026-12-08']]);
+  assert.deepEqual(mp.people.map((p) => [p.name, p.from, p.to]), [['A', '2026-12-08', '2026-12-08']]);
   const ap = assignParams(res.alleyRows, res.mainDays, planOf(res.alley));
   const a = ap.people.find((p) => p.name === 'A');
   assert.ok(a.main_days.every((d) => d >= a.from && d <= a.to));
@@ -801,7 +801,7 @@ test('b109 buildCombinedPreview: 계획표에 없는 C의 메인도로 = 손으�
   const res = buildCombinedPreview(SCHED_DASH, base, new Map(), SCHED);
   assert.ok(!res.error, res.error);
   assert.deepEqual(res.mainDays.get('C'), ['2026-12-04']);
-  assert.deepEqual(res.mainDays.get('A'), ['2026-12-06', '2026-12-08']); // 계획표 그대로
+  assert.deepEqual(res.mainDays.get('A'), ['2026-12-08']); // 12-18: 12/6(일)은 도시 휴무 요일 // 계획표 그대로
   noOverlap(res);
   assert.ok(!(res.alleyDays.get('C') ?? []).includes('2026-12-04'));
 });
@@ -830,4 +830,24 @@ test('b1218_instr_exclusion_cuts_ranges_and_main_days', () => {
   assert.deepEqual(instrLines(instr), ['A: 12/22~12/26 빼기', 'A: 북쪽 위주', 'B: 12/20~12/31 빼기']);
   assert.deepEqual(weekList('2026-12-20', '2027-01-02').map((w) => [w.week, w.start, w.end]),
     [[1, '2026-12-22', '2026-12-26'], [2, '2026-12-29', '2027-01-02']]);
+});
+// 12-18(사용자 「조사자 스케줄 넣을 때는 휴무 적용이 안돼」): 계획표 기준이어도 도시 휴무(요일·지정 휴무일)는 쉰다
+test('b1218 계획표 기준 + 도시 휴무: 지정 휴무일·휴무 요일은 계획표 날에서 빠지고 미리보기 근무일에도 없다', () => {
+  const dash = { ...dashOfKind(SCHED_DASH, 'alley'), holidays: { weekly: [0, 1], dates: [{ day: '2026-12-02', note: '국경일' }, { day: '2026-12-10', note: '' }] } };
+  assert.deepEqual(scheduleDaysFor(dash, ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-06']), ['2026-12-01', '2026-12-03']);
+  const base = defaultRows(dash);
+  schedInclude(dash, base, 'alley', SCHED);
+  const rows = schedRows(dash, base, SCHED, 'alley');
+  const res = buildPreview(dash, rows);
+  assert.ok(!res.error, res.error);
+  const dates = (n) => res.weeks.flatMap((w) => w.people.filter((p) => p.name === n).flatMap((p) => p.dates));
+  assert.deepEqual(dates('A'), ['2026-12-01', '2026-12-03']);
+  assert.deepEqual(dates('B'), ['2026-12-09', '2026-12-11', '2026-12-12']);
+});
+test('b1218 schedOffDropped: 휴무일이라 뺀 계획표 날을 사람마다 센다(오늘 이후·조사기간 안만)', async () => {
+  const { schedOffDropped } = await import('./assign.js');
+  const dash = { ...SCHED_DASH, holidays: { weekly: [0, 1], dates: [{ day: '2026-12-02', note: '' }] } };
+  assert.deepEqual(schedOffDropped(dash, SCHED), [{ name: 'A', n: 2 }]); // 12/2 지정 휴무 · 12/6(일) — 11/30(월)은 조사기간 밖
+  assert.deepEqual(schedOffDropped({ ...dash, holidays: { weekly: [], dates: [] } }, SCHED), []);
+  assert.deepEqual(schedOffDropped(dash, null), []);
 });

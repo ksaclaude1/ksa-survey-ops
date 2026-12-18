@@ -8395,18 +8395,16 @@ scenario('b43_holidays_settings_today_off', async (page) => {
   }
 });
 
-// 12-13 도시 휴무: [적용 범위] '{도시}만 따로' → [모든 도시 기본을 따르기] 끄고 금요일 → 저장 → 그 도시 대시보드만 금요일 휴무,
+// 12-13 도시 휴무(12-18부터 [도시 설정]): [모든 도시 기본을 따르기] 끄고 금요일 → 저장 → 그 도시 대시보드만 금요일 휴무,
 // 다른 도시는 기본 그대로. 다시 따르기로 저장하면 기본. 끝나면 API로 되돌린다.
 scenario('b1213_city_holidays', async (page) => {
   const token = await adminLogin(page.request);
   const { cityId } = await cityIdAndToday(page.request, token);
   const other = await newCity(page.request, token, `휴무다른시${Date.now() % 100000}`);
   try {
-    await login(page, '배준호', '0000');
-    await sideClick(page, '설정');
-    const dlg = page.getByRole('dialog', { name: '설정' });
-    const box = dlg.locator('.holidays');
-    await box.getByLabel('휴무일 적용 범위').selectOption('city');
+    // 12-18: 도시 휴무는 [도시 설정]에서(관리자 [설정]엔 모든 도시 기본만)
+    const dlg = await openCitySettings(page, cityId);
+    const box = dlg.locator('#city-holidays');
     const follow = box.locator('#holiday-follow');
     assert.equal(await follow.isChecked(), true);
     assert.equal(await box.locator('#holiday-wd-5').isDisabled(), true); // 따르는 동안 칸 잠금
