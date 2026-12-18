@@ -941,6 +941,12 @@ fieldset.field > legend { padding: 0; margin-bottom: 4px; color: var(--ink-2); f
 .assign-weekdays { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); }
 .assign-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 8px; font-weight: 600; }
 .assign-mode label, .assign-mode-opt { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 400; }
+/* 12-18 배분 지시 */
+.assign-instr { margin-bottom: 8px; }
+.assign-instr textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--hair); border-radius: var(--r); resize: vertical; }
+.assign-instr-bar { display: flex; gap: 8px; margin: 4px 0; }
+.assign-instr-bar [hidden] { display: none; }
+.assign-instr-warn { color: var(--danger, #b42318); }
 .assign-main-days { margin-top: 8px; }
 .assign-main-days[hidden] { display: none; }
 .assign-main-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; font-size: 13px; }

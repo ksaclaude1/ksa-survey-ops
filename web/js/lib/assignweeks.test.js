@@ -268,3 +268,19 @@ test('assign_by_weeks_group_week_pins_and_anchor_start', () => {
   const w1 = res.items.filter((i) => i.week === 1).map((i) => i.bid);
   assert.ok(w1.includes('0-0') || w1.includes('0-1') || w1.includes('1-0'), '1주차가 하던 곳(0-0) 옆에서 시작');
 });
+test('assign_by_weeks_prefer_direction_puts_person_on_that_side', () => {
+  const grid = [];
+  for (let c = 0; c < 10; c++) for (let r = 0; r < 10; r++) grid.push({ bid: `${c}-${r}`, polygon: sq(c * 0.01, r * 0.01), length_m: 1000 });
+  const people = ['A', 'B', 'C', 'D'].map((name) => ({ name }));
+  const meanRow = (items, n) => { const rs = items.filter((i) => i.name === n).map((i) => Number(i.bid.split('-')[1])); return rs.reduce((s, v) => s + v, 0) / rs.length; };
+  for (const group of ['person', 'week']) {
+    for (const [who, dir] of [['A', 'N'], ['D', 'N'], ['B', 'S']]) {
+      const { items } = assignByWeeks(grid, people, '2026-11-03', '2026-11-14', [0, 1], new Map(), new Map(), { group, prefer: new Map([[who, dir]]) });
+      assert.equal(items.length, grid.length);
+      const mine = meanRow(items, who);
+      const others = people.filter((p) => p.name !== who).map((p) => meanRow(items, p.name));
+      if (dir === 'N') assert.ok(others.every((m) => mine >= m), `${group} ${who} 북쪽: ${mine} vs ${others}`);
+      else assert.ok(others.every((m) => mine <= m), `${group} ${who} 남쪽: ${mine} vs ${others}`);
+    }
+  }
+});

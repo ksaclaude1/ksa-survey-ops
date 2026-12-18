@@ -805,3 +805,29 @@ test('b109 buildCombinedPreview: 계획표에 없는 C의 메인도로 = 손으�
   noOverlap(res);
   assert.ok(!(res.alleyDays.get('C') ?? []).includes('2026-12-04'));
 });
+
+// 12-18 배분 지시(Claude가 읽은 조건)를 줄·계획표에 입히기
+import { subtractRanges, applyInstr, applyInstrSched, preferOf, weekList, instrLines } from './assign.js';
+
+test('b1218_instr_exclusion_cuts_ranges_and_main_days', () => {
+  assert.deepEqual(subtractRanges([{ from: '2026-12-20', to: '2027-01-16' }], [{ from: '2026-12-22', to: '2026-12-26' }]),
+    [{ from: '2026-12-20', to: '2026-12-21' }, { from: '2026-12-27', to: '2027-01-16' }]);
+  assert.deepEqual(subtractRanges([{ from: '2026-12-22', to: '2026-12-26' }], [{ from: '2026-12-20', to: '2026-12-31' }]), []);
+  const rows = [
+    { name: 'A', include: true, from: '2026-12-20', to: '2027-01-16', ranges: [{ from: '2026-12-20', to: '2027-01-16' }], exclude: new Set([0, 1]), mainDays: new Set(['2026-12-23', '2026-12-30']) },
+    { name: 'B', include: true, from: '2026-12-22', to: '2026-12-26', ranges: [{ from: '2026-12-22', to: '2026-12-26' }], exclude: new Set([0, 1]), mainDays: new Set() },
+  ];
+  const instr = { people: [{ name: 'A', exclude: [{ from: '2026-12-22', to: '2026-12-26' }], prefer: 'N' }, { name: 'B', exclude: [{ from: '2026-12-20', to: '2026-12-31' }], prefer: '' }], unknown: [] };
+  const [a, b] = applyInstr(rows, instr);
+  assert.deepEqual(a.ranges, [{ from: '2026-12-20', to: '2026-12-21' }, { from: '2026-12-27', to: '2027-01-16' }]);
+  assert.deepEqual([...a.mainDays], ['2026-12-30']);
+  assert.equal(b.include, false);
+  assert.equal(rows[0].ranges.length, 1, '원래 줄은 그대로');
+  assert.equal(applyInstr(rows, null), rows);
+  assert.deepEqual([...preferOf(instr)], [['A', 'N']]);
+  const sched = new Map([['A', { main: ['2026-12-23'], alley: ['2026-12-24', '2026-12-30'] }]]);
+  assert.deepEqual(applyInstrSched(sched, instr).get('A'), { main: [], alley: ['2026-12-30'] });
+  assert.deepEqual(instrLines(instr), ['A: 12/22~12/26 빼기', 'A: 북쪽 위주', 'B: 12/20~12/31 빼기']);
+  assert.deepEqual(weekList('2026-12-20', '2027-01-02').map((w) => [w.week, w.start, w.end]),
+    [[1, '2026-12-22', '2026-12-26'], [2, '2026-12-29', '2027-01-02']]);
+});

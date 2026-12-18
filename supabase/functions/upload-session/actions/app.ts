@@ -13,6 +13,7 @@ import type { FetchFn, Logger } from '../google_token.ts';
 import { afterSubmission, dispatchGithub, githubConfigured, sendRun } from '../compute.ts';
 import { sheetUpload } from './sheet_upload.ts';
 import { sheetIdArg, sheetTabs, sheetValues, tabArg } from './sheets.ts';
+import { assignInstruct } from './assign_ai.ts';
 import { workScheduleSet } from './work_schedule.ts';
 import { syncVideoSheet } from '../video_sheet.ts';
 
@@ -1310,6 +1311,7 @@ export const APP_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkn
   // 6차 D: [시트에서 도시 만들기] — 시트 읽기(관리자만, TS에서 확인)와 폴리곤 없는 바운더리 저장(SQL이 sheet_only로).
   sheet_tabs: sheetTabs,
   sheet_values: sheetValues,
+  assign_instruct: assignInstruct, // 12-18 배분 지시 글 → 조건(Claude, 관리자만)
   // 시트로만 만든 도시 id들 — 로그인한 사람 누구나(화면의 지도 카드 문구). app_dashboard는 다른 브랜치가 다시 정의해 따로 둔다.
   sheet_only_cities(ctx) {
     return ctx.db.rpc('sheet_only_city_ids', {});

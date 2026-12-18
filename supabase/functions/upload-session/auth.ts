@@ -18,6 +18,7 @@ export type Env = {
   APP_ORIGINS?: string; // 홈페이지 CORS 허용 Origin(쉼표 목록). 없으면 어떤 Origin도 허용하지 않는다.
   GITHUB_REPO?: string; // 'owner/name' — 매일 계산 repository_dispatch 대상(compute.ts). 없으면 run을 failed로 남긴다.
   GITHUB_TOKEN?: string; // fine-grained, 그 저장소 Actions: Read/Write
+  ANTHROPIC_API_KEY?: string; // 12-18 배분 지시 읽기(assign_ai.ts) — telegram 함수와 같은 프로젝트 비밀값
   RST_CLEANUP_OFF?: string; // 106차: '1'이면 업로드가 옛 rst 날짜 폴더를 지우지 않는다(전체 다시 계산 동안만)
 };
 

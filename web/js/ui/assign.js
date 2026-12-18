@@ -307,8 +307,68 @@ export function dashOfKind(fullDash, kind) {
  * 폴리곤 없는 바운더리는 clusterSweep에 넣지 않는다(bbox가 NaN이라 덩어리 중심을 망친다) — 마지막 주 마지막
  * 사람에게 붙인다. 반환: { items: [{bid,name,week}], weeks(assignByWeeks 모양), total_m } 또는 { error }.
  */
+// ---- 12-18 배분 지시(Claude가 읽은 조건 — 서버 assign_instruct): 사람별 제외 기간 · 선호 방향 ----
+const inAny = (d, ex) => ex.some((e) => d >= e.from && d <= e.to);
+/** 구간들에서 제외 기간을 뺀다(양 끝 포함, 날짜 문자열). */
+export function subtractRanges(ranges, ex) {
+  let out = mergeRanges(ranges);
+  for (const e of ex) {
+    out = out.flatMap((g) => {
+      if (e.to < g.from || e.from > g.to) return [g];
+      const parts = [];
+      if (e.from > g.from) parts.push({ from: g.from, to: isoDay(parseUTCDate(e.from) - DAY_MS) });
+      if (e.to < g.to) parts.push({ from: isoDay(parseUTCDate(e.to) + DAY_MS), to: g.to });
+      return parts;
+    });
+  }
+  return out;
+}
+/** rows에 제외 기간을 입힌 사본 — 구간에 빈 날로(확정 params에도 남는다), 고른 메인도로 날도 뺀다. 남는 날이 없으면 빠짐. */
+export function applyInstr(rows, instr) {
+  if (!instr) return rows;
+  return rows.map((r) => {
+    const ex = instr.people.find((p) => p.name === r.name)?.exclude ?? [];
+    if (!ex.length) return r;
+    const ranges = subtractRanges(rangesOf(r), ex);
+    const r2 = syncSpan({ ...r, ranges, mainDays: new Set([...(r.mainDays ?? [])].filter((d) => !inAny(d, ex))) });
+    if (!ranges.length) r2.include = false;
+    return r2;
+  });
+}
+/** 계획표 기준이면 계획표 날에서도 제외 기간을 뺀 사본(Map 이름 → {main, alley}). */
+export function applyInstrSched(sched, instr) {
+  if (!sched || !instr) return sched;
+  const out = new Map(sched);
+  for (const p of instr.people) {
+    const s = sched.get(p.name);
+    if (s && p.exclude.length) out.set(p.name, { main: (s.main ?? []).filter((d) => !inAny(d, p.exclude)), alley: (s.alley ?? []).filter((d) => !inAny(d, p.exclude)) });
+  }
+  return out;
+}
+export const preferOf = (instr) => new Map((instr?.people ?? []).filter((p) => p.prefer).map((p) => [p.name, p.prefer]));
+/** 지시 글에 넘길 주차 목록(화~토) — from~to를 덮는 주. 시작이 일·월이면 그다음 화요일부터(미리보기 1주차와 같게). */
+export function weekList(from, to) {
+  const out = [];
+  const t0 = parseUTCDate(from);
+  const dow = new Date(t0).getUTCDay();
+  let tue = dow <= 1 ? t0 + (2 - dow) * DAY_MS : t0 - (dow - 2) * DAY_MS;
+  for (let n = 1; tue <= parseUTCDate(to) && n <= 60; n++, tue += 7 * DAY_MS) out.push({ week: n, start: isoDay(tue), end: isoDay(tue + 4 * DAY_MS) });
+  return out;
+}
+const DIR_KO = { N: '북쪽', S: '남쪽', E: '동쪽', W: '서쪽', NE: '북동쪽', NW: '북서쪽', SE: '남동쪽', SW: '남서쪽', C: '가운데(시내)' };
+/** 읽은 조건 한 줄씩(화면 표시용). */
+export function instrLines(instr) {
+  const out = [];
+  for (const p of instr.people) {
+    for (const e of p.exclude) out.push(`${p.name}: ${mmdd(e.from)}~${mmdd(e.to)} 빼기`);
+    if (p.prefer) out.push(`${p.name}: ${DIR_KO[p.prefer]} 위주`);
+  }
+  return out;
+}
+
 // group: 'person'(조사자별로 붙게, 기본) | 'week'(주차별로 붙게 — 한 바퀴, lib/assignweeks weekLoop)
-export function buildPreview(dash, rows, pins = new Map(), group = 'person') {
+// prefer: Map(이름 → 방향) — 12-18 배분 지시
+export function buildPreview(dash, rows, pins = new Map(), group = 'person', prefer = new Map()) {
   const target = dash.boundaries.filter((b) => b.status === '진행예정');
   const included = rows.filter((r) => r.include);
   // 64차: 고정 — 이 종류(dash.boundaries)의 bid만 본다(다른 종류 고정은 그 종류 배분 몫). 진행예정이 아니면 받지 않는다.
@@ -340,7 +400,7 @@ export function buildPreview(dash, rows, pins = new Map(), group = 'person') {
   const anchors = new Map(included.map((r) => [r.name, anchorOf(r.name)]));
   let res;
   try {
-    res = assignByWeeks(free.filter(hasPoly).map(unit), people, from, to, OFF.weekly, new Map([...byName].map(([n, us]) => [n, us.map(unit)])), anchors, { group });
+    res = assignByWeeks(free.filter(hasPoly).map(unit), people, from, to, OFF.weekly, new Map([...byName].map(([n, us]) => [n, us.map(unit)])), anchors, { group, prefer });
   } catch (e) {
     if (WEEK_ERRORS[e.message]) return { error: WEEK_ERRORS[e.message] };
     if (e.message === 'pin_no_days') return { error: `${e.person}에게 고정한 바운더리가 있는데 근무일이 없습니다 — 기간·메인도로 날을 확인하세요` };
@@ -496,7 +556,7 @@ export function assignError(fullDash, rows, mode, pins = new Map(), sched = null
  */
 // 76차: sched를 주면 계획표 기준 — 메인도로 run = 계획표 메인도로 날, 골목길 run = 계획표 골목길 날(계획표 칸은 하루 한 종류라 겹치지 않는다).
 // 반환에 alleyRows(골목길 params를 만들 줄)를 더한다.
-export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = null, group = 'person') {
+export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = null, group = 'person', prefer = new Map()) {
   const mainDash = dashOfKind(fullDash, 'main');
   const alleyDash = dashOfKind(fullDash, 'alley');
   const mainDays = new Map();
@@ -515,7 +575,7 @@ export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = n
   // 22차: 한 종류 진행예정이 0이면 그 계획은 빈 것(run도 안 보냄) — 고른 메인도로 날은 그래도 골목길에서 비워 둔다
   const hasOpen = (k) => openCount(fullDash, k) > 0;
   if (hasOpen('main') && !mainDays.size) return { error: NO_MAIN_DAYS };
-  const main = hasOpen('main') ? buildPreview(mainDash, mainRows, pins, group) : EMPTY_PLAN();
+  const main = hasOpen('main') ? buildPreview(mainDash, mainRows, pins, group, prefer) : EMPTY_PLAN();
   if (main.error) return { error: `메인도로: ${main.error}` };
   const daysOf = (res, rs) => {
     const out = new Map();
@@ -533,7 +593,7 @@ export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = n
     ? schedRows(fullDash, rows, sched, 'alley').map((r) => (unsched(sched, r.name) ? { ...r, blocked: mainDays.get(r.name) ?? [] } : r))
     : rows.map((r) => ({ ...r, blocked: mainDays.get(r.name) ?? [] }));
   if (sched && hasOpen('alley') && !alleyRows.some((r) => r.include)) return { error: '계획표에 골목길 날이 있는 사람이 없습니다(오늘 이후·조사기간 안)' };
-  const alley = hasOpen('alley') ? buildPreview(alleyDash, alleyRows, pins, group) : EMPTY_PLAN();
+  const alley = hasOpen('alley') ? buildPreview(alleyDash, alleyRows, pins, group, prefer) : EMPTY_PLAN();
   if (alley.error === WEEK_ERRORS.no_workdays) return { error: '메인도로 날을 빼면 골목길에 쓸 근무일이 남지 않습니다 — 메인도로 날을 줄이거나 사람을 더 넣으세요' };
   if (alley.error) return { error: `골목길: ${alley.error}` };
   const alleyDays = daysOf(alley, alleyRows);
@@ -954,6 +1014,56 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
     week: '주차마다 한 덩어리 — 1주차 옆에 2주차, 그 옆에 3주차…로 도시를 한 바퀴. 하던 곳 옆에서 시작, 주 안에서 조사자끼리 나눔',
   };
   const groupNote = el('p', 'assign-note', GROUP_NOTE[GROUP]);
+  // 12-18 배분 지시 — 글을 Claude가 조건으로 읽고(서버 assign_instruct), 미리보기가 그 조건으로 계산한다
+  let instr = null;
+  const instrBox = el('div', 'assign-instr');
+  const instrText = document.createElement('textarea');
+  instrText.rows = 2;
+  instrText.maxLength = 1000;
+  instrText.placeholder = '지시 (선택) — 예: 배준호는 북쪽 위주로, 김택한은 이번 주 빼';
+  instrText.setAttribute('aria-label', '배분 지시');
+  const instrOut = el('div', 'assign-instr-out');
+  instrOut.setAttribute('role', 'status');
+  const instrBtn = button('지시 읽기', () => readInstr(), 'btn sm');
+  const instrClear = button('지시 지우기', () => {
+    instr = null;
+    instrText.value = '';
+    drawInstr();
+  }, 'btn sm');
+  function drawInstr(msg = '') {
+    const parts = [];
+    if (msg) parts.push(el('p', 'assign-note', msg));
+    if (instr) {
+      const lines = instrLines(instr);
+      parts.push(el('p', 'assign-note', lines.length ? `읽은 조건 — ${lines.join(' · ')} (미리보기에 반영)` : '반영할 조건이 없습니다'));
+      if (instr.unknown.length) parts.push(el('p', 'assign-note assign-instr-warn', `반영 못 함: ${instr.unknown.join(' · ')} — 고정·기간으로 직접 정하세요`));
+    }
+    instrClear.hidden = !instr;
+    instrOut.replaceChildren(...parts);
+  }
+  async function readInstr() {
+    const text = instrText.value.trim();
+    const inc = rows.filter((r) => r.include && r.from && r.to);
+    if (!text) return drawInstr('지시를 적으세요');
+    if (!inc.length) return drawInstr('먼저 배분할 사람과 기간을 고르세요');
+    const from = inc.map((r) => r.from).sort()[0];
+    const to = inc.map((r) => r.to).sort().at(-1);
+    instrBtn.disabled = true;
+    drawInstr('읽는 중… (10~30초)');
+    try {
+      instr = await call('assign_instruct', { text, names: rows.map((r) => r.name), period: { from, to }, weeks: weekList(from, to), today: fullDash.today });
+      drawInstr();
+    } catch (e) {
+      instr = null;
+      drawInstr(apiErrorText(e, { ai_unavailable: '지시를 읽지 못했습니다(AI 연결 문제) — 잠시 뒤 다시, 또는 지시 없이 배분하세요', ai_refused: '이 지시는 읽지 못했습니다 — 말을 바꿔 다시', ai_bad_answer: '지시를 읽지 못했습니다 — 다시 눌러 보세요', forbidden: '권한이 없습니다', bad_request: '지시가 너무 길거나 기간이 비었습니다' }));
+    } finally {
+      instrBtn.disabled = false;
+    }
+  }
+  const instrBar = el('div', 'assign-instr-bar');
+  instrBar.append(instrBtn, instrClear);
+  instrBox.append(instrText, instrBar, instrOut);
+  drawInstr();
   const rowsWrap = el('div', 'assign-rows');
   const pinOtherEl = el('p', 'assign-note assign-pin-other');
   const formMsg = el('p', 'dlg-msg');
@@ -962,7 +1072,7 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
   const formActions = el('div', 'dlg-actions');
   formActions.append(previewBtn);
   // 22차(사용자 2026-11-06): 메인도로 바운더리가 없어도 대상·메인도로 날은 보여 주고 없다고만 알린다
-  form.append(schedBox, modeBar, groupBar, groupNote);
+  form.append(schedBox, modeBar, groupBar, groupNote, instrBox);
   if (fullDash.boundaries.length) {
     if (!hasMain) form.append(el('p', 'assign-note', NO_MAIN_BOUNDARY));
     else if (!fullDash.boundaries.some((b) => (b.kind ?? 'alley') === 'alley')) form.append(el('p', 'assign-note', NO_ALLEY_BOUNDARY));
@@ -1154,9 +1264,14 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
   async function showPreview() {
     const err = currentError(); // previewBtn이 비활성이라 보통 못 들어옴 — [다시 계산]은 미리보기 단계에서 부른다
     // 76차: 계획표 기준이면 사람마다 계획표 날(schedRows) — 확정 params도 그 줄로, 계획표 판(schedTag)을 미리보기 때 값으로 붙든다
-    const sd = activeSched();
-    const used = sd && mode !== 'both' ? schedRows(dashOf(), rows, sd, mode) : rows;
-    const res = err ? { error: err } : mode === 'both' ? buildCombinedPreview(fullDash, rows, scopedPins(), sd, GROUP) : buildPreview(dashOf(), used, scopedPins(), GROUP);
+    // 12-18 배분 지시: 제외 기간은 줄·계획표 날에서 빼고, 선호 방향은 계산에 넘긴다
+    const sd = applyInstrSched(activeSched(), instr);
+    const iRows = applyInstr(rows, instr);
+    const used = sd && mode !== 'both' ? schedRows(dashOf(), iRows, sd, mode) : iRows;
+    const pref = preferOf(instr);
+    const nobody = !(mode === 'both' ? iRows : used).some((r) => r.include);
+    const res = err ? { error: err } : nobody ? { error: '지시대로 빼면 배분할 사람이 없습니다' }
+      : mode === 'both' ? buildCombinedPreview(fullDash, iRows, scopedPins(), sd, GROUP, pref) : buildPreview(dashOf(), used, scopedPins(), GROUP, pref);
     Object.assign(res, { usedRows: used, tag: schedTag() });
     if (res.error) {
       if (previewCtl) return previewCtl.say(res.error); // [다시 계산]이 막힘 — 미리보기 단계에 그대로 알린다
@@ -1311,17 +1426,17 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
   }
 
   // 메인 run → 골목길 run. 골목길이 실패하면 메인 run을 되돌린다(그것도 실패하면 닫고 토스트에 메인 되돌리기를 남긴다).
-  async function applyBoth({ main, alley, mainDays: md, alleyRows, tag }, confirmBtn, applyMsg) {
+  async function applyBoth({ main, alley, mainDays: md, alleyRows, tag, usedRows = rows }, confirmBtn, applyMsg) {
     // 22차: 한 종류가 비면 그 run은 건너뛴다(되돌리기도 그 run 하나) — 고른 메인도로 날은 params(main_days)에 남는다
     const pm = pinsOfKind('main');
     const pa = pinsOfKind('alley');
     if (!counts.main) return applyOne('alley', alley.items, confirmBtn, applyMsg, { ...assignParams(alleyRows, md, planOf(alley), pa), ...tag });
-    if (!counts.alley) return applyOne('main', main.items, confirmBtn, applyMsg, { ...mainParams(rows, md, planOf(main), pm), ...tag });
+    if (!counts.alley) return applyOne('main', main.items, confirmBtn, applyMsg, { ...mainParams(usedRows, md, planOf(main), pm), ...tag });
     applyMsg.textContent = '';
     confirmBtn.disabled = true;
     let m;
     try {
-      m = await send(main.items, { ...mainParams(rows, md, planOf(main), pm), ...tag });
+      m = await send(main.items, { ...mainParams(usedRows, md, planOf(main), pm), ...tag });
     } catch (e) {
       applyMsg.textContent = apiErrorMessage(e);
       confirmBtn.disabled = false;
