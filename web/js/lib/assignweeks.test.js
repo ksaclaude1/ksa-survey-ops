@@ -224,3 +224,47 @@ test('b108_no_anchors_same_as_107', () => {
   const b = assignByWeeks(units, people, '2026-11-04', '2026-11-14', [0, 1], new Map(), new Map([['A', []], ['B', []]]));
   assert.deepEqual(b.items, a.items);
 });
+
+// 12-18 주차별 한 바퀴(opts.group 'week')
+
+test('assign_by_weeks_group_week_loops_through_weeks', () => {
+  const grid = [];
+  for (let c = 0; c < 12; c++) for (let r = 0; r < 12; r++) grid.push({ bid: `${c}-${r}`, polygon: sq(c * 0.01, r * 0.01), length_m: 1000 });
+  const people = [{ name: 'A' }, { name: 'B' }, { name: 'C' }];
+  const { items, weeks } = assignByWeeks(grid, people, '2026-11-03', '2026-11-28', [0, 1], new Map(), new Map(), { group: 'week' });
+  assert.equal(items.length, grid.length);
+  assert.equal(new Set(items.map((i) => i.bid)).size, grid.length);
+  assert.equal(weeks.length, 4);
+  const wk = (n) => items.filter((i) => i.week === n).map((i) => i.bid);
+  const touches = (as, bs) => as.some((a) => { const [c, r] = a.split('-').map(Number); return bs.some((b) => { const [d, s] = b.split('-').map(Number); return Math.abs(c - d) <= 1 && Math.abs(r - s) <= 1; }); });
+  for (let n = 1; n <= 4; n++) {
+    assert.ok(connected(wk(n)), `${n}주차 한 덩어리`);
+    assert.ok(Math.abs(wk(n).length - 36) <= 2, `${n}주차 몫 ${wk(n).length}`);
+  }
+  for (let n = 1; n < 4; n++) assert.ok(touches(wk(n), wk(n + 1)), `${n}주차 ↔ ${n + 1}주차 붙음`);
+  assert.ok(touches(wk(4), wk(1)), '마지막 주 ↔ 첫 주(한 바퀴)');
+  for (const w of weeks) {
+    for (const p of w.people) assert.ok(Math.abs(p.assigned_m - 12000) <= 3000, `${w.week}주 ${p.name} ${p.assigned_m}`);
+  }
+  // 기본(조사자별)은 그대로
+  const a = assignByWeeks(grid, people, '2026-11-03', '2026-11-28', [0, 1]);
+  const b = assignByWeeks(grid, people, '2026-11-03', '2026-11-28', [0, 1], new Map(), new Map(), { group: 'person' });
+  assert.deepEqual(a.items, b.items);
+});
+
+test('assign_by_weeks_group_week_pins_and_anchor_start', () => {
+  const grid = [];
+  for (let c = 0; c < 8; c++) for (let r = 0; r < 8; r++) grid.push({ bid: `${c}-${r}`, polygon: sq(c * 0.01, r * 0.01), length_m: 1000 });
+  const pin = grid.filter((u) => u.bid === '7-7');
+  const free = grid.filter((u) => u.bid !== '7-7');
+  // B는 2주차만 → 고정이 B 근무 없는 주에 떨어져도 B 근무 주로
+  const people = [{ name: 'A' }, { name: 'B', from: '2026-11-10' }];
+  const anchors = new Map([['A', grid.filter((u) => u.bid === '0-0')]]);
+  const res = assignByWeeks(free, people, '2026-11-03', '2026-11-14', [0, 1], new Map([['B', pin]]), anchors, { group: 'week' });
+  assert.equal(res.items.length, grid.length);
+  const p = res.items.find((i) => i.bid === '7-7');
+  assert.equal(p.name, 'B');
+  assert.equal(p.week, 2);
+  const w1 = res.items.filter((i) => i.week === 1).map((i) => i.bid);
+  assert.ok(w1.includes('0-0') || w1.includes('0-1') || w1.includes('1-0'), '1주차가 하던 곳(0-0) 옆에서 시작');
+});

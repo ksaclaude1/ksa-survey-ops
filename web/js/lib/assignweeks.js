@@ -18,7 +18,8 @@ import { seedOf, geom } from './cluster.js';
  * @returns {items: [{bid, name, week}], weeks: [{week, start, end, assigned_m, people: [{name, days, carry_m, count, assigned_m, per_day_m, dates, bids,
  *   pinned_m, pin_count}]}], shares(전체 몫, 고정 포함·carry 뺌), over(고정 > 몫인 이름 — 자동 0)}
  */
-export function assignByWeeks(units, people, from, to, offWeekly, pinned = new Map(), anchors = new Map()) { // offWeekly = 휴무 요일(43차, 없으면 일·월)
+// opts.group: 'person'(기본, 107차 조사자별로 붙게) | 'week'(12-18 주차별로 붙게 — weekLoop 참고)
+export function assignByWeeks(units, people, from, to, offWeekly, pinned = new Map(), anchors = new Map(), opts = {}) { // offWeekly = 휴무 요일(43차, 없으면 일·월)
   const plan = planWeeks(from, to, people, offWeekly);
   const allDays = plan.reduce((s, w) => s + w.totalDays, 0);
   if (!allDays) throw new Error('no_workdays');
@@ -39,6 +40,30 @@ export function assignByWeeks(units, people, from, to, offWeekly, pinned = new M
   const cap = (name, w) => Math.max(0, (grand * w.perPerson[name]) / allDays - carryAt(name, w));
   // 사람 자동 목표 = 그 사람 주 몫 합 − 고정(0 미만 0). 합이 자동 단위 합과 같게 비례로 맞춘다(clusterSweep 마지막 덩어리는 반올림 몫만).
   const workers = people.filter((p) => firstWeek.has(p.name));
+  const byWeek = opts.group === 'week'
+    ? weekLoop(units, workers, plan, cap, pinsOf, anchors)
+    : personFirst(units, workers, plan, cap, pinsOf, anchors, lenOf, total, byBid);
+  const items = [];
+  const weeks = plan.map((w) => {
+    const ps = people.filter((p) => w.perPerson[p.name] > 0).map((p) => {
+      const got = byWeek.get(`${w.week}|${p.name}`) ?? [];
+      const bids = got.map((x) => x.u.bid); // 일일 계획이 이 순서로 날을 채운다
+      for (const bid of bids) items.push({ bid, name: p.name, week: w.week });
+      const assigned_m = lenOf(got.map((x) => x.u));
+      const pins = got.filter((x) => x.pin);
+      const days = w.perPerson[p.name];
+      const carry_m = carryAt(p.name, w); // 첫 근무 주에만
+      return { name: p.name, days, carry_m, count: bids.length, assigned_m, per_day_m: (carry_m + assigned_m) / days, dates: w.dates[p.name], bids,
+        pinned_m: lenOf(pins.map((x) => x.u)), pin_count: pins.length };
+    });
+    return { week: w.week, start: w.start, end: w.end, assigned_m: ps.reduce((s, p) => s + p.assigned_m, 0), people: ps };
+  });
+  return { items, weeks, shares, over };
+}
+
+/** 107차 조사자별: 사람마다 붙은 덩어리(matchToAnchors)를 먼저 만들고 바운더리 이름 순서로 그 사람 근무 주에 붓는다.
+ * 반환 Map('주|이름' → [{u, pin}]). */
+function personFirst(units, workers, plan, cap, pinsOf, anchors, lenOf, total, byBid) {
   const raw = workers.map((p) => Math.max(0, plan.reduce((s, w) => s + cap(p.name, w), 0) - lenOf(pinsOf(p.name))));
   const rawSum = raw.reduce((s, v) => s + v, 0);
   const tgts = workers.map((p, i) => ({ key: p.name, target_m: rawSum > 0 ? (total * raw[i]) / rawSum : total / workers.length,
@@ -64,22 +89,99 @@ export function assignByWeeks(units, people, from, to, offWeekly, pinned = new M
       acc += u.length_m;
     }
   }
-  const items = [];
-  const weeks = plan.map((w) => {
-    const ps = people.filter((p) => w.perPerson[p.name] > 0).map((p) => {
-      const got = byWeek.get(`${w.week}|${p.name}`) ?? [];
-      const bids = got.map((x) => x.u.bid); // 이름 순서 — 일일 계획이 이 순서로 날을 채운다
-      for (const bid of bids) items.push({ bid, name: p.name, week: w.week });
-      const assigned_m = lenOf(got.map((x) => x.u));
-      const pins = got.filter((x) => x.pin);
-      const days = w.perPerson[p.name];
-      const carry_m = carryAt(p.name, w); // 첫 근무 주에만
-      return { name: p.name, days, carry_m, count: bids.length, assigned_m, per_day_m: (carry_m + assigned_m) / days, dates: w.dates[p.name], bids,
-        pinned_m: lenOf(pins.map((x) => x.u)), pin_count: pins.length };
-    });
-    return { week: w.week, start: w.start, end: w.end, assigned_m: ps.reduce((s, p) => s + p.assigned_m, 0), people: ps };
+  return byWeek;
+}
+
+/** 12-18 주차별(사용자 「조사자별로 가까이 묶는 거 말고 주차별로 가까이 묶어서 순서대로 한바퀴 · 이전 주차, 다음 주차는 붙어있어야」):
+ * ① 바운더리를 도시 중심에서 본 각도순(loopOrder)으로 한 줄 세운다 → 한 바퀴.
+ *    시작 = 하던 곳(진행중, 없으면 완료) 평균 방향, 없으면 서쪽.
+ * ② 그 줄을 주 몫(그 주 사람 몫 합, 고정 포함) 비례로 앞에서부터 자른다 → 1주차·2주차…가 줄 위에서 이어 붙는다.
+ * ③ 주 안에서는 그 주 사람들에게 matchToAnchors(반씩 나누기 + 맞바꾸기)로 나눈다. 씨앗 = 그 사람 지난주 자리(없으면 하던 곳).
+ *    고정은 줄 위 자리의 주에 그 사람 몫으로(그 주에 근무가 없으면 가장 가까운 근무 주).
+ * 주 안·사람 안 순서는 줄 순서(일일 계획이 이 순서로 날을 채운다 — 날도 이어서 돈다).
+ * ponytail: 각도 부채꼴 — 주가 아주 많으면(10주+) 부채꼴이 가늘어지고, 강·큰 도로로 갈린 곳을 같은 주로 묶을 수 있다.
+ *   문제 되면 바깥·안쪽 고리로 나누거나 순서를 이웃 표로 다듬기. */
+function weekLoop(units, workers, plan, cap, pinsOf, anchors) {
+  const pinOwner = new Map();
+  for (const p of workers) for (const u of pinsOf(p.name)) pinOwner.set(u.bid, p.name);
+  const all = [...units, ...workers.flatMap((p) => pinsOf(p.name))];
+  const seed = seedOf(workers.flatMap((p) => anchors.get(p.name) ?? [])); // 고정은 앞으로 할 곳이라 시작점에 안 넣는다
+  const order = loopOrder(all, seed);
+  const rank = new Map(order.map((u, i) => [u.bid, i]));
+  // ② 주 자르기 — 일할 사람이 있는 주만, 몫 합에 비례
+  const ws = plan.filter((w) => workers.some((p) => w.perPerson[p.name] > 0));
+  const wcap = ws.map((w) => workers.reduce((s, p) => s + (w.perPerson[p.name] > 0 ? cap(p.name, w) : 0), 0));
+  const capSum = wcap.reduce((s, v) => s + v, 0);
+  const len = order.reduce((s, u) => s + u.length_m, 0);
+  const want = wcap.map((c) => (capSum > 0 ? (len * c) / capSum : len / ws.length));
+  const weekOf = new Map();
+  let k = 0;
+  let acc = 0;
+  let edge = want[0];
+  for (const u of order) {
+    while (k < ws.length - 1 && acc + u.length_m / 2 > edge) edge += want[++k];
+    weekOf.set(u.bid, k);
+    acc += u.length_m;
+  }
+  // 고정 — 그 사람이 그 주에 근무가 없으면 가장 가까운 근무 주
+  for (const [bid, name] of pinOwner) {
+    const at = weekOf.get(bid);
+    if (ws[at].perPerson[name] > 0) continue;
+    const mine = ws.map((w, i) => i).filter((i) => ws[i].perPerson[name] > 0);
+    weekOf.set(bid, mine.sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || a - b)[0]);
+  }
+  // ③ 주 안 사람 나누기
+  const byWeek = new Map();
+  const last = new Map(); // 이름 → 지난주 자리 씨앗
+  ws.forEach((w, i) => {
+    const here = order.filter((u) => weekOf.get(u.bid) === i);
+    const who = workers.filter((p) => w.perPerson[p.name] > 0);
+    const put = (name, u, pin) => {
+      const key = `${w.week}|${name}`;
+      byWeek.set(key, [...(byWeek.get(key) ?? []), { u, pin }]);
+    };
+    const pinLen = new Map();
+    for (const u of here) {
+      const o = pinOwner.get(u.bid);
+      if (o) pinLen.set(o, (pinLen.get(o) ?? 0) + u.length_m);
+    }
+    const free = here.filter((u) => !pinOwner.has(u.bid));
+    let tgts = who.map((p) => ({ key: p.name, target_m: Math.max(0, cap(p.name, w) - (pinLen.get(p.name) ?? 0)),
+      seed: last.get(p.name) ?? seedOf([...(anchors.get(p.name) ?? []), ...pinsOf(p.name)]) }));
+    if (free.length && !tgts.some((t) => t.target_m > 0)) tgts = tgts.map((t) => ({ ...t, target_m: 1 })); // 몫이 다 0이어도 버리지 않게
+    const got = new Map();
+    for (const u of here) if (pinOwner.has(u.bid)) got.set(u.bid, pinOwner.get(u.bid));
+    if (free.length) for (const g of matchToAnchors(free, tgts)) for (const b of g.bids) got.set(b, g.key);
+    for (const u of here) put(got.get(u.bid), u, pinOwner.has(u.bid)); // 줄 순서
+    for (const p of who) {
+      const s = seedOf((byWeek.get(`${w.week}|${p.name}`) ?? []).map((x) => x.u));
+      if (s) last.set(p.name, s);
+    }
   });
-  return { items, weeks, shares, over };
+  for (const [key, xs] of byWeek) byWeek.set(key, xs.sort((a, b) => rank.get(a.u.bid) - rank.get(b.u.bid)));
+  return byWeek;
+}
+
+/** 바퀴 순서 — 연장 가중 도시 중심에서 본 각도순(같은 각이면 가까운 것 먼저). 위치 없는 단위는 끝에. 결정적(bid 순).
+ * start(씨앗 {x,y})가 있으면 그 방향부터, 없으면 서쪽부터 반시계로 돈다 — 줄을 앞에서부터 자르면 부채꼴 주차가 이어 붙고
+ * 마지막 주가 첫 주 옆에 온다. 메카 실데이터(12-18, 진행예정 골목 97개·6명): 4주 주차 퍼짐 조사자별 13~14 km → 6~9 km,
+ * 8주 → 4.5~7 km. 버린 것: 무어 곡선(64×64 격자 닫힌 힐베르트) — 한 주가 빈 땅을 건너 두 동네로 갈렸다(퍼짐 12 km). */
+export function loopOrder(units, start = null) {
+  const X = (x) => x * KM_X, Y = (y) => y * KM_Y;
+  const g = units.map(geom);
+  const ok = g.filter((v) => Number.isFinite(v.cx));
+  const rest = g.filter((v) => !Number.isFinite(v.cx)).map((v) => v.u);
+  if (!ok.length) return rest;
+  const L = ok.reduce((s, v) => s + v.u.length_m, 0) || 1;
+  const mx = ok.reduce((s, v) => s + X(v.cx) * v.u.length_m, 0) / L;
+  const my = ok.reduce((s, v) => s + Y(v.cy) * v.u.length_m, 0) / L;
+  const a0 = start ? Math.atan2(Y(start.y) - my, X(start.x) - mx) : Math.PI;
+  const TAU = 2 * Math.PI;
+  const ang = (v) => (((Math.atan2(Y(v.cy) - my, X(v.cx) - mx) - a0) % TAU) + TAU) % TAU;
+  const dist = (v) => Math.hypot(X(v.cx) - mx, Y(v.cy) - my);
+  return ok.map((v) => ({ v, a: ang(v), d: dist(v) }))
+    .sort((p, q) => p.a - q.a || p.d - q.d || (p.v.u.bid < q.v.u.bid ? -1 : 1))
+    .map((s) => s.v.u).concat(rest);
 }
 
 /** 바운더리 이름 순서 — ZD_002 < ZD_010(숫자는 수로). reassign.js weekByName도 같은 규칙. */

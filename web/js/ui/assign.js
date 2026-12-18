@@ -22,6 +22,9 @@ import { openPlanDialog, hasAnyRun } from './plan.js';
 const WEEKDAY_LABELS = ['일', '월', '화', '수', '목', '금', '토'];
 // 43차: 관리자 [설정] 휴무일(lib/holidays.js). 대화상자를 열 때 그 dash 값으로 바꾼다 — 근무일 계산(rowWorkdays·dayList·미리보기)이 다 이걸 본다.
 let OFF = DEFAULT_HOLIDAYS;
+// 12-18 묶는 방법 — 'person' 조사자별로 붙게(지금까지) | 'week' 주차별로 붙게(한 바퀴). 대화상자를 다시 열어도 고른 것 유지(새로고침하면 기본).
+let GROUP = 'person';
+const GROUP_LABEL = { person: '조사자별로 가깝게', week: '주차별로 가깝게 (한 바퀴)' };
 const offDates = () => OFF.dates.map((x) => x.day);
 
 function apiErrorMessage(e) {
@@ -304,7 +307,8 @@ export function dashOfKind(fullDash, kind) {
  * 폴리곤 없는 바운더리는 clusterSweep에 넣지 않는다(bbox가 NaN이라 덩어리 중심을 망친다) — 마지막 주 마지막
  * 사람에게 붙인다. 반환: { items: [{bid,name,week}], weeks(assignByWeeks 모양), total_m } 또는 { error }.
  */
-export function buildPreview(dash, rows, pins = new Map()) {
+// group: 'person'(조사자별로 붙게, 기본) | 'week'(주차별로 붙게 — 한 바퀴, lib/assignweeks weekLoop)
+export function buildPreview(dash, rows, pins = new Map(), group = 'person') {
   const target = dash.boundaries.filter((b) => b.status === '진행예정');
   const included = rows.filter((r) => r.include);
   // 64차: 고정 — 이 종류(dash.boundaries)의 bid만 본다(다른 종류 고정은 그 종류 배분 몫). 진행예정이 아니면 받지 않는다.
@@ -336,7 +340,7 @@ export function buildPreview(dash, rows, pins = new Map()) {
   const anchors = new Map(included.map((r) => [r.name, anchorOf(r.name)]));
   let res;
   try {
-    res = assignByWeeks(free.filter(hasPoly).map(unit), people, from, to, OFF.weekly, new Map([...byName].map(([n, us]) => [n, us.map(unit)])), anchors);
+    res = assignByWeeks(free.filter(hasPoly).map(unit), people, from, to, OFF.weekly, new Map([...byName].map(([n, us]) => [n, us.map(unit)])), anchors, { group });
   } catch (e) {
     if (WEEK_ERRORS[e.message]) return { error: WEEK_ERRORS[e.message] };
     if (e.message === 'pin_no_days') return { error: `${e.person}에게 고정한 바운더리가 있는데 근무일이 없습니다 — 기간·메인도로 날을 확인하세요` };
@@ -492,7 +496,7 @@ export function assignError(fullDash, rows, mode, pins = new Map(), sched = null
  */
 // 76차: sched를 주면 계획표 기준 — 메인도로 run = 계획표 메인도로 날, 골목길 run = 계획표 골목길 날(계획표 칸은 하루 한 종류라 겹치지 않는다).
 // 반환에 alleyRows(골목길 params를 만들 줄)를 더한다.
-export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = null) {
+export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = null, group = 'person') {
   const mainDash = dashOfKind(fullDash, 'main');
   const alleyDash = dashOfKind(fullDash, 'alley');
   const mainDays = new Map();
@@ -511,7 +515,7 @@ export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = n
   // 22차: 한 종류 진행예정이 0이면 그 계획은 빈 것(run도 안 보냄) — 고른 메인도로 날은 그래도 골목길에서 비워 둔다
   const hasOpen = (k) => openCount(fullDash, k) > 0;
   if (hasOpen('main') && !mainDays.size) return { error: NO_MAIN_DAYS };
-  const main = hasOpen('main') ? buildPreview(mainDash, mainRows, pins) : EMPTY_PLAN();
+  const main = hasOpen('main') ? buildPreview(mainDash, mainRows, pins, group) : EMPTY_PLAN();
   if (main.error) return { error: `메인도로: ${main.error}` };
   const daysOf = (res, rs) => {
     const out = new Map();
@@ -529,7 +533,7 @@ export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = n
     ? schedRows(fullDash, rows, sched, 'alley').map((r) => (unsched(sched, r.name) ? { ...r, blocked: mainDays.get(r.name) ?? [] } : r))
     : rows.map((r) => ({ ...r, blocked: mainDays.get(r.name) ?? [] }));
   if (sched && hasOpen('alley') && !alleyRows.some((r) => r.include)) return { error: '계획표에 골목길 날이 있는 사람이 없습니다(오늘 이후·조사기간 안)' };
-  const alley = hasOpen('alley') ? buildPreview(alleyDash, alleyRows, pins) : EMPTY_PLAN();
+  const alley = hasOpen('alley') ? buildPreview(alleyDash, alleyRows, pins, group) : EMPTY_PLAN();
   if (alley.error === WEEK_ERRORS.no_workdays) return { error: '메인도로 날을 빼면 골목길에 쓸 근무일이 남지 않습니다 — 메인도로 날을 줄이거나 사람을 더 넣으세요' };
   if (alley.error) return { error: `골목길: ${alley.error}` };
   const alleyDays = daysOf(alley, alleyRows);
@@ -927,6 +931,29 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
     lab.append(rb, document.createTextNode(` ${MODE_LABEL[m]}${m === 'both' ? '' : '만'}`));
     modeBar.append(lab);
   }
+  const groupBar = el('div', 'assign-mode');
+  groupBar.setAttribute('role', 'radiogroup');
+  groupBar.setAttribute('aria-label', '묶는 방법');
+  groupBar.append(el('span', null, '묶기'));
+  for (const g of ['person', 'week']) {
+    const lab = el('label', 'assign-mode-opt');
+    const rb = document.createElement('input');
+    rb.type = 'radio';
+    rb.name = 'assign-group';
+    rb.value = g;
+    rb.checked = g === GROUP;
+    rb.addEventListener('change', () => {
+      GROUP = g;
+      groupNote.textContent = GROUP_NOTE[g];
+    });
+    lab.append(rb, document.createTextNode(` ${GROUP_LABEL[g]}`));
+    groupBar.append(lab);
+  }
+  const GROUP_NOTE = {
+    person: '조사자마다 기간 전체 구역이 한 덩어리 — 주차는 바운더리 이름 순서',
+    week: '주차마다 한 덩어리 — 1주차 옆에 2주차, 그 옆에 3주차…로 도시를 한 바퀴. 하던 곳 옆에서 시작, 주 안에서 조사자끼리 나눔',
+  };
+  const groupNote = el('p', 'assign-note', GROUP_NOTE[GROUP]);
   const rowsWrap = el('div', 'assign-rows');
   const pinOtherEl = el('p', 'assign-note assign-pin-other');
   const formMsg = el('p', 'dlg-msg');
@@ -935,7 +962,7 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
   const formActions = el('div', 'dlg-actions');
   formActions.append(previewBtn);
   // 22차(사용자 2026-11-06): 메인도로 바운더리가 없어도 대상·메인도로 날은 보여 주고 없다고만 알린다
-  form.append(schedBox, modeBar);
+  form.append(schedBox, modeBar, groupBar, groupNote);
   if (fullDash.boundaries.length) {
     if (!hasMain) form.append(el('p', 'assign-note', NO_MAIN_BOUNDARY));
     else if (!fullDash.boundaries.some((b) => (b.kind ?? 'alley') === 'alley')) form.append(el('p', 'assign-note', NO_ALLEY_BOUNDARY));
@@ -1129,7 +1156,7 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
     // 76차: 계획표 기준이면 사람마다 계획표 날(schedRows) — 확정 params도 그 줄로, 계획표 판(schedTag)을 미리보기 때 값으로 붙든다
     const sd = activeSched();
     const used = sd && mode !== 'both' ? schedRows(dashOf(), rows, sd, mode) : rows;
-    const res = err ? { error: err } : mode === 'both' ? buildCombinedPreview(fullDash, rows, scopedPins(), sd) : buildPreview(dashOf(), used, scopedPins());
+    const res = err ? { error: err } : mode === 'both' ? buildCombinedPreview(fullDash, rows, scopedPins(), sd, GROUP) : buildPreview(dashOf(), used, scopedPins(), GROUP);
     Object.assign(res, { usedRows: used, tag: schedTag() });
     if (res.error) {
       if (previewCtl) return previewCtl.say(res.error); // [다시 계산]이 막힘 — 미리보기 단계에 그대로 알린다
