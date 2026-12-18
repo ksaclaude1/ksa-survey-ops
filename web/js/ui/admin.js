@@ -582,7 +582,15 @@ export function openTgLink() {
   const head = el('div', 'dlg-head');
   head.append(el('h2', null, 'AI agents 비서 — 텔레그램 연결'), button('닫기', () => dlg.close()));
   const body = el('div', 'dlg-body');
-  body.append(el('p', 'imp-line', '링크 만드는 중…'));
+  // 12-18 사용자 「텔레그램 연결 모달 창에 사용방법 ppt 내려 받을 수 있게」: 사용자용 설명서(개요 + 2부 사용자만 —
+  // 1부 서버 준비는 보고서 폴더 전체판에만). 링크를 못 만들어도 받을 수 있게 늘 보인다.
+  // 파일은 git에 없다(.gitignore docs/ — 공개 저장소에 문서 안 올림): 보고서\build_telegram_guide_deck.js <스킬> web\docs\telegram-guide.pptx user
+  const guide = el('a', 'btn', '사용법 PPT 받기');
+  guide.href = new URL('../../docs/telegram-guide.pptx', import.meta.url).href;
+  guide.download = '텔레그램_비서_사용법.pptx';
+  const actions = el('div', 'dlg-actions');
+  actions.append(guide);
+  body.append(el('p', 'imp-line', '링크 만드는 중…'), actions);
   dlg.append(head, body);
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);
@@ -592,12 +600,13 @@ export function openTgLink() {
     go.href = url;
     go.target = '_blank';
     go.rel = 'noopener';
+    actions.append(go);
     body.replaceChildren(
       el('p', null, '① [텔레그램 열기] → ② 텔레그램에서 [시작](START)을 누르면 끝입니다. 이름·PIN 입력 없음.'),
       el('p', 'field-note', '휴대폰에서 이 웹을 열고 누르는 게 가장 쉽습니다(PC에 텔레그램이 깔려 있으면 PC에서 눌러도 같은 계정이라 휴대폰에서도 됩니다). 링크는 10분 안에 한 번만 쓸 수 있습니다.'),
-      go);
+      actions);
   }, (e) => {
-    body.replaceChildren(el('p', 'dlg-msg', apiErrorText(e, { bot_not_configured: '텔레그램 봇 설정이 아직 없습니다 — 관리자에게 알려 주세요' })));
+    body.replaceChildren(el('p', 'dlg-msg', apiErrorText(e, { bot_not_configured: '텔레그램 봇 설정이 아직 없습니다 — 관리자에게 알려 주세요' })), actions);
   });
 }
 
