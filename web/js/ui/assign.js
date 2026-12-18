@@ -8,7 +8,7 @@
 // filterState/pending과 같은 이유로 모듈 전역.
 import { workdays, parseUTCDate, riyadhToday } from '../lib/days.js';
 import { shapeOf } from '../lib/linkgroup.js';
-import { DEFAULT_HOLIDAYS, holidaysOf, isOffDay } from '../lib/holidays.js';
+import { DEFAULT_HOLIDAYS, holidaysOf, isOffDay, validHolidays } from '../lib/holidays.js';
 import { carryOf } from '../lib/distribute.js';
 import { assignByWeeks, applyPins } from '../lib/assignweeks.js';
 // 64차 고정 배분 패널(./assignmap.js)은 대화상자를 열 때 동적 import
@@ -141,18 +141,26 @@ export function kindPeriod(dash) {
  * 사람 한 명의 기본 기간. 우선순위(Task 20b): 지난 배분의 params(그 종류의 마지막 미취소 run = last_assign[kind],
  * dash.kind가 없으면 assign_defaults)에 그 이름이 있으면 그 값 > 그 종류의 조사기간(kindPeriod)이 있으면
  * 시작=max(오늘, from)·종료=to > 시작=오늘·종료=비움.
- * 제외요일은 assign_defaults에만 있고, 그 외엔 휴무 요일(OFF.weekly — 43차 전엔 늘 일·월).
+ * 12-18(사용자 「달력에서 일정 넣을 때 기본 휴무도 같이 체크돼 — 도시별로 설정된 것만」): exclude = 그 사람 제외 요일만(휴무 요일은 안 담는다 —
+ * 화면은 그 도시 휴무 요일(OFF)을 잠긴 체크로 따로 보이고, 근무일 계산도 OFF를 늘 뺀다). 지난 params의 exclude_weekdays가 모든 도시 기본 휴무
+ * 요일(holidays_default, 없으면 일·월)을 통째로 담고 있으면 그건 예전 기본이 딸려 온 것이라 빼고, 그 도시 휴무 요일도 뺀다.
  */
+export function ownExclude(dash, saved = []) {
+  const def = validHolidays(dash?.holidays_default) ? dash.holidays_default.weekly : [0, 1];
+  const carried = def.length > 0 && def.every((i) => saved.includes(i));
+  return new Set(saved.filter((i) => !OFF.weekly.includes(i) && !(carried && def.includes(i))));
+}
+
 export function defaultPeriod(dash, name) {
   const last = dash.kind && dash.last_assign ? dash.last_assign[dash.kind] : dash.assign_defaults;
   const d = (last?.people ?? []).find((p) => p.name === name);
   // 진행 중인 기간을 다시 배분하면 지난 날은 못 쓴다 — 시작 = 오늘(리뷰 I3)
-  if (d) return { from: d.from < dash.today && d.to >= dash.today ? dash.today : d.from, to: d.to, exclude: new Set(d.exclude_weekdays ?? OFF.weekly) };
+  if (d) return { from: d.from < dash.today && d.to >= dash.today ? dash.today : d.from, to: d.to, exclude: ownExclude(dash, d.exclude_weekdays ?? []) };
   const period = kindPeriod(dash);
   if (period) {
-    return { from: period.from > dash.today ? period.from : dash.today, to: period.to, exclude: new Set(OFF.weekly) };
+    return { from: period.from > dash.today ? period.from : dash.today, to: period.to, exclude: new Set() };
   }
-  return { from: dash.today, to: '', exclude: new Set(OFF.weekly) };
+  return { from: dash.today, to: '', exclude: new Set() };
 }
 
 /** 대화상자의 대상(mode)에서 그 사람이 막힌 날 — '함께'는 메인도로를 처음부터 다시 짜므로 지난 메인 run으로 막지 않는다(리뷰 I1). */

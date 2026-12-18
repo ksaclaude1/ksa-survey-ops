@@ -9869,6 +9869,28 @@ scenario('b62_bulk_txt_all_folders_per_assignee', async (page) => {
   }
 });
 
+// 12-18(사용자 「달력에서 일정 넣을 때 기본 휴무도 같이 체크돼 — 도시별로 설정된 것만」): 도시 휴무가 금·토면 금·토만 잠긴 체크, 일·월은 빈 칸
+scenario('b1218_assign_weekdays_follow_city_holidays', async (page) => {
+  const token = await adminLogin(page.request);
+  const { cityId } = await cityIdAndToday(page.request, token);
+  await apiCall(page.request, 'city_holidays_set', { city_id: cityId, value: { weekly: [5, 6], dates: [] } }, token);
+  try {
+    await login(page, '배준호', '0000');
+    const dlg = await openAssignDialog(page);
+    const row = dlg.locator('.assign-row').first();
+    for (const d of [5, 6]) {
+      assert.equal(await row.locator(`[data-day="${d}"]`).isChecked(), true, `${d} 휴무 체크`);
+      assert.equal(await row.locator(`[data-day="${d}"]`).isDisabled(), true, `${d} 잠김`);
+    }
+    for (const d of [0, 1, 2, 3, 4]) {
+      assert.equal(await row.locator(`[data-day="${d}"]`).isChecked(), false, `${d} 빈 칸`);
+      assert.equal(await row.locator(`[data-day="${d}"]`).isDisabled(), false, `${d} 고를 수 있음`);
+    }
+    await row.getByText('금·토은 휴무').waitFor();
+  } finally {
+    await apiCall(page.request, 'city_holidays_set', { city_id: cityId, value: null }, token);
+  }
+});
 // 12-18 [바운더리 SHP 내려받기] — 종류·상태 체크박스로 고른 것만 폴리곤 레이어로
 scenario('b1218_boundary_shp_kind_status', async (page) => {
   const token = await adminLogin(page.request);

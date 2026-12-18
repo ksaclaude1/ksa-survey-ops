@@ -30,18 +30,18 @@ test('default_period_uses_assign_defaults_when_present', () => {
 
 test('default_period_falls_back_to_today_and_empty', () => {
   const dash = { today: '2026-11-03', assign_defaults: null };
-  assert.deepEqual(defaultPeriod(dash, 'A'), { from: '2026-11-03', to: '', exclude: new Set([0, 1]) });
+  assert.deepEqual(defaultPeriod(dash, 'A'), { from: '2026-11-03', to: '', exclude: new Set() }); // 12-18: 휴무 요일은 exclude에 안 담는다
 });
 
 // Task 20b: assign_defaults에 없으면 도시 조사기간이 다음 우선순위 — 시작은 max(오늘, period_from).
 test('default_period_uses_city_period_when_no_assign_defaults', () => {
   const dash = { today: '2026-11-03', assign_defaults: null, period_from: '2026-11-10', period_to: '2026-12-20' };
-  assert.deepEqual(defaultPeriod(dash, 'A'), { from: '2026-11-10', to: '2026-12-20', exclude: new Set([0, 1]) });
+  assert.deepEqual(defaultPeriod(dash, 'A'), { from: '2026-11-10', to: '2026-12-20', exclude: new Set() });
 });
 
 test('default_period_city_period_start_clamped_to_today_when_already_started', () => {
   const dash = { today: '2026-11-15', assign_defaults: null, period_from: '2026-11-10', period_to: '2026-12-20' };
-  assert.deepEqual(defaultPeriod(dash, 'A'), { from: '2026-11-15', to: '2026-12-20', exclude: new Set([0, 1]) });
+  assert.deepEqual(defaultPeriod(dash, 'A'), { from: '2026-11-15', to: '2026-12-20', exclude: new Set() });
 });
 
 test('default_period_assign_defaults_wins_over_city_period', () => {
@@ -411,7 +411,7 @@ test('main_params_round_trip_prefills_main_days', () => {
   const res = buildCombinedPreview(COMBO, rows);
   const mp = mainParams(rows, res.mainDays);
   assert.deepEqual(mp.people.map((p) => p.name), ['A']); // 메인 날 없는 사람은 메인 run에 없음
-  assert.deepEqual(mp.people[0], { name: 'A', from: '2026-12-02', to: '2026-12-10', exclude_weekdays: [0, 1], main_days: ['2026-12-02', '2026-12-10'] });
+  assert.deepEqual(mp.people[0], { name: 'A', from: '2026-12-02', to: '2026-12-10', exclude_weekdays: [], main_days: ['2026-12-02', '2026-12-10'] }); // 12-18: 휴무 요일은 params에도 안 담는다
   // 다음에 열면(last_assign) 같은 날이 미리 골라져 있다 — 골목길 run params 우선, 없으면 메인 run
   const alleyParams = { people: [{ name: 'A', from: '2026-12-01', to: '2026-12-19', main_days: ['2026-12-02', '2026-12-10'] }, { name: 'B', from: '2026-12-01', to: '2026-12-19', main_days: [] }] };
   const next = { ...COMBO, last_assign: { main: mp, alley: alleyParams } };
@@ -850,4 +850,15 @@ test('b1218 schedOffDropped: 휴무일이라 뺀 계획표 날을 사람마다 �
   assert.deepEqual(schedOffDropped(dash, SCHED), [{ name: 'A', n: 2 }]); // 12/2 지정 휴무 · 12/6(일) — 11/30(월)은 조사기간 밖
   assert.deepEqual(schedOffDropped({ ...dash, holidays: { weekly: [], dates: [] } }, SCHED), []);
   assert.deepEqual(schedOffDropped(dash, null), []);
+});
+// 12-18(사용자 「달력에서 일정 넣을 때 기본 휴무도 같이 체크돼 — 도시별로 설정된 것만」)
+test('b1218 ownExclude: 지난 배분에 딸려 온 기본 휴무(일·월 통째)와 도시 휴무 요일은 빼고, 개인 제외 요일만 남긴다', async () => {
+  const { ownExclude } = await import('./assign.js');
+  const dash = { holidays_default: { weekly: [0, 1], dates: [] } };
+  assert.deepEqual([...ownExclude(dash, [0, 1])], []); // 예전 기본 휴무가 딸려 옴
+  assert.deepEqual([...ownExclude(dash, [0, 1, 3])], [3]); // 수요일은 그 사람 제외
+  assert.deepEqual([...ownExclude(dash, [0])], []); // 이 시험의 도시 휴무(OFF 기본 일·월)라 잠긴 체크로 따로 보임 — exclude엔 안 담음
+  assert.deepEqual([...ownExclude(dash, [0, 5])], [5]); // 일·월을 통째로 담지 않았으면 기본이 딸려 온 게 아님 — 금요일은 그 사람 것
+  assert.deepEqual([...ownExclude({}, [0, 1, 4])], [4]); // holidays_default 없으면 일·월
+  assert.deepEqual([...ownExclude(dash, [])], []);
 });
