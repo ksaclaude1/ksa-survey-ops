@@ -11,6 +11,7 @@ import { shapeOf } from '../lib/linkgroup.js';
 import { DEFAULT_HOLIDAYS, holidaysOf, isOffDay, validHolidays } from '../lib/holidays.js';
 import { carryOf } from '../lib/distribute.js';
 import { assignByWeeks, applyPins } from '../lib/assignweeks.js';
+import { weekStartDow, weekStartOf } from '../lib/weeks.js';
 // 64차 고정 배분 패널(./assignmap.js)은 대화상자를 열 때 동적 import
 import { distLabel, mmdd } from '../lib/format.js';
 import { el, button } from './dom.js';
@@ -371,13 +372,18 @@ export function applyInstrSched(sched, instr) {
   return out;
 }
 export const preferOf = (instr) => new Map((instr?.people ?? []).filter((p) => p.prefer).map((p) => [p.name, p.prefer]));
-/** 지시 글에 넘길 주차 목록(화~토) — from~to를 덮는 주. 시작이 일·월이면 그다음 화요일부터(미리보기 1주차와 같게). */
+/** 지시 글에 넘길 주차 목록 — from~to를 덮는 주(주 시작 = 도시 휴무 다음 요일, lib/weeks weekStartDow). 근무일이 없는 주는 빼고 번호를 다시 —
+ * 미리보기 주차(planWeeks)와 같게. start/end = 그 주 첫·끝 근무일. */
 export function weekList(from, to) {
   const out = [];
-  const t0 = parseUTCDate(from);
-  const dow = new Date(t0).getUTCDay();
-  let tue = dow <= 1 ? t0 + (2 - dow) * DAY_MS : t0 - (dow - 2) * DAY_MS;
-  for (let n = 1; tue <= parseUTCDate(to) && n <= 60; n++, tue += 7 * DAY_MS) out.push({ week: n, start: isoDay(tue), end: isoDay(tue + 4 * DAY_MS) });
+  const a = parseUTCDate(from);
+  const b = parseUTCDate(to);
+  const off = new Set(OFF.weekly);
+  for (let ws = weekStartOf(a, weekStartDow(OFF.weekly)); ws <= b && out.length < 60; ws += 7 * DAY_MS) {
+    const days = [];
+    for (let t = Math.max(ws, a); t <= Math.min(ws + 6 * DAY_MS, b); t += DAY_MS) if (!off.has(new Date(t).getUTCDay())) days.push(t);
+    if (days.length) out.push({ week: out.length + 1, start: isoDay(days[0]), end: isoDay(days.at(-1)) });
+  }
   return out;
 }
 const DIR_KO = { N: '북쪽', S: '남쪽', E: '동쪽', W: '서쪽', NE: '북동쪽', NW: '북서쪽', SE: '남동쪽', SW: '남서쪽', C: '가운데(시내)' };
@@ -624,7 +630,9 @@ export function buildCombinedPreview(fullDash, rows, pins = new Map(), sched = n
   const alleyDays = daysOf(alley, alleyRows);
   // 리뷰 I2: 주차 번호를 두 결과의 첫 실제 주(화요일)부터 센 달력 주로 — 1주차가 두 종류에서 같은 주.
   // 재리뷰 N1: 시작일이 일·월이면 그 주는 비어 빠지므로 시작일이 아니라 첫 실제 주가 기준(한 종류 배분과 같은 번호).
-  const tue = (d) => { const t = parseUTCDate(d); return t - ((new Date(t).getUTCDay() + 5) % 7) * DAY_MS; };
+  // 12-18: 주 시작 = 도시 휴무 다음 요일(금·토 휴무면 일요일)
+  const sd = weekStartDow(OFF.weekly);
+  const tue = (d) => weekStartOf(parseUTCDate(d), sd);
   const base = Math.min(...[...main.weeks, ...alley.weeks].map((w) => tue(w.start)));
   for (const res of [main, alley]) {
     const map = new Map(res.weeks.map((w) => [w.week, 1 + Math.round((tue(w.start) - base) / (7 * DAY_MS))]));
@@ -640,7 +648,7 @@ export function dayPattern(md = [], ad = [], base) {
   const weeks = new Map();
   for (const d of [...mark.keys()].sort()) {
     const t = parseUTCDate(d);
-    const w = 1 + Math.round((t - ((new Date(t).getUTCDay() + 5) % 7) * DAY_MS - base) / (7 * DAY_MS));
+    const w = 1 + Math.round((weekStartOf(t, weekStartDow(OFF.weekly)) - base) / (7 * DAY_MS));
     weeks.set(w, (weeks.get(w) ?? '') + mark.get(d));
   }
   return [...weeks].map(([w, s]) => `${w}주 ${s}`).join(' · ');
@@ -1204,9 +1212,9 @@ export function openAssignDialog(fullDash, onDone, kind = 'alley') {
     let prevMonth = null;
     for (const d of days) {
       const t = parseUTCDate(d);
-      const tueT = t - ((new Date(t).getUTCDay() + 5) % 7) * DAY_MS;
+      const tueT = weekStartOf(t, weekStartDow(OFF.weekly)); // 12-18: 주 시작 = 도시 휴무 다음 요일
       if (tueT !== prevTue) {
-        // 리뷰 I1: 주 묶음 앞에 그 주 시작(화) 날짜 — "12/1~"
+        // 리뷰 I1: 주 묶음 앞에 그 주 시작 날짜 — "12/1~"
         const row = el('div', 'assign-main-week');
         row.append(el('span', 'assign-main-wk', `${dayLabel(new Date(tueT).toISOString().slice(0, 10)).split('(')[0]}~`));
         wk = el('span', 'assign-main-btns');

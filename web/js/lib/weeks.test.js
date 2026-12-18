@@ -55,11 +55,16 @@ test('weeks_blocked_days', () => {
   assert.throws(() => planWeeks('2026-11-04', '2026-11-14', [{ name: 'A', blocked_days: ['2026-11-31'] }]), { message: 'bad_date' });
 });
 
-test('weeks_custom_weekly_off: 휴무 요일을 바꿔도 주는 화요일에 시작(지난 주 번호 그대로), 휴무 아닌 일·월은 그 주 끝에', () => {
-  // 금(5)만 휴무: 2026-11-10(화) ~ 2026-11-16(월) 한 주 = 화수목 토일월 6일
+test('weeks_custom_weekly_off: 12-18부터 주는 휴무 요일 다음 날에 시작(금·토 휴무 = 일~목, 금만 휴무 = 토~목)', () => {
+  // 금(5)만 휴무: 주 = 토~목 → 11/10(화)~11/12(목) · 11/14(토)~11/16(월)
   const w = planWeeks('2026-11-10', '2026-11-16', [{ name: 'A' }], [5]);
-  assert.deepEqual(w, [{ week: 1, start: '2026-11-10', end: '2026-11-16', perPerson: { A: 6 },
-    dates: { A: ['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-14', '2026-11-15', '2026-11-16'] }, totalDays: 6 }]);
+  assert.deepEqual(w.map((x) => [x.week, x.start, x.end, x.dates.A]), [
+    [1, '2026-11-10', '2026-11-12', ['2026-11-10', '2026-11-11', '2026-11-12']],
+    [2, '2026-11-14', '2026-11-16', ['2026-11-14', '2026-11-15', '2026-11-16']],
+  ]);
+  // 금·토 휴무(메카): 일~목 — 12/20(일)~12/24(목) · 12/27(일)~12/31(목)
+  assert.deepEqual(planWeeks('2026-12-20', '2027-01-02', [{ name: 'A' }], [5, 6]).map((x) => [x.start, x.end, x.perPerson.A]),
+    [['2026-12-20', '2026-12-24', 5], ['2026-12-27', '2026-12-31', 5]]);
   // 기본(일·월)은 예전과 같다: 끝 = 토
   assert.deepEqual(planWeeks('2026-11-10', '2026-11-16', [{ name: 'A' }]),
     [{ week: 1, start: '2026-11-10', end: '2026-11-14', perPerson: { A: 5 }, dates: { A: ['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-14'] }, totalDays: 5 }]);
@@ -85,4 +90,14 @@ test('weeks_ranges_gap: 48차 구간 여러 개 — 비는 주는 0일(그 주�
 test('b1218 planWeeks days(계획표): 휴무 요일·blocked_days(지정 휴무일)는 계획표 날이어도 뺀다', () => {
   const w = planWeeks('2026-12-01', '2026-12-13', [{ name: 'A', days: ['2026-12-01', '2026-12-02', '2026-12-06', '2026-12-08'], blocked_days: ['2026-12-02'] }], [0, 1]);
   assert.deepEqual(w.flatMap((x) => x.dates.A), ['2026-12-01', '2026-12-08']); // 12/2 지정 휴무 · 12/6(일) 휴무 요일
+});
+test('b1218 weekStartDow: 휴무 다음 요일 — 일·월 → 화, 금·토 → 일, 금 → 토, 없음 → 일, 묶음 여럿이면 긴 묶음 다음', async () => {
+  const { weekStartDow, weekStartOf } = await import('./weeks.js');
+  assert.equal(weekStartDow([0, 1]), 2);
+  assert.equal(weekStartDow([5, 6]), 0);
+  assert.equal(weekStartDow([5]), 6);
+  assert.equal(weekStartDow([]), 0);
+  assert.equal(weekStartDow([1, 4, 5]), 6); // 목·금(2일) 다음 = 토 — 월(1일) 다음 화보다 우선
+  const t = Date.parse('2026-12-25T00:00:00Z'); // 금
+  assert.equal(new Date(weekStartOf(t, 0)).toISOString().slice(0, 10), '2026-12-20'); // 그 주 일요일
 });

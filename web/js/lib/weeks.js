@@ -1,9 +1,28 @@
-// 배분 주차 — 화요일에 시작하는 7일(화~다음 월) 중 휴무 요일(offWeekly, 기본 일·월 = 화~토)을 뺀 날. 순수 함수.
-// 43차: 휴무 요일은 관리자 [설정](lib/holidays.js). 주는 늘 화요일에 끊으므로 휴무 요일을 바꿔도 지난 주의 경계·번호는 그대로다. 날짜는 days.js처럼 'YYYY-MM-DD' 캘린더 날짜(UTC로만 계산).
+// 배분 주차 — 휴무 요일 다음 날에 시작하는 7일 중 휴무 요일(offWeekly, 기본 일·월 = 화~토)을 뺀 날. 순수 함수.
+// 43차: 휴무 요일은 관리자 [설정](lib/holidays.js) — 12-18부터 도시마다 [도시 설정]. 12-18(사용자 「일~목으로 — 날짜 별로 5일 나누지 말고」):
+// 주는 화요일 고정이 아니라 휴무 요일 다음 날에 끊는다(weekStartDow — 금·토 휴무면 일~목). 날짜는 days.js처럼 'YYYY-MM-DD'(UTC로만 계산).
 import { parseUTCDate } from './days.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const iso = (t) => new Date(t).toISOString().slice(0, 10);
+
+/** 12-18(사용자 「주차를 요일별로 — 일~목으로」): 주 시작 요일 = 휴무 요일 바로 다음 근무 요일(일·월 휴무 → 화, 금·토 휴무 → 일).
+ * 휴무 묶음이 여럿이면 가장 긴 묶음 다음(같으면 앞 요일). 휴무 요일이 없으면 일요일. */
+export function weekStartDow(offWeekly = [0, 1]) {
+  const off = new Set(offWeekly);
+  let best = 0;
+  let bestRun = 0;
+  for (let d = 0; d < 7; d++) {
+    if (off.has(d) || !off.has((d + 6) % 7)) continue;
+    let run = 0;
+    while (run < 7 && off.has((d + 6 - run) % 7)) run++;
+    if (run > bestRun) [best, bestRun] = [d, run];
+  }
+  return best;
+}
+
+/** 그 날(ms)이 든 주의 시작 날(ms) — 주 시작 요일 startDow 기준. */
+export const weekStartOf = (t, startDow) => t - ((new Date(t).getUTCDay() - startDow + 7) % 7) * DAY_MS;
 
 /**
  * [from, to]를 화요일 시작 주로 끊는다. 주마다 start/end = 그 주(화~월) ∩ [from, to] 중 휴무 요일이 아닌 첫날·끝날.
@@ -30,8 +49,9 @@ export function planWeeks(from, to, people, offWeekly = [0, 1]) {
   const off = new Set(offWeekly);
   const work = (t) => !off.has(new Date(t).getUTCDay());
   const weeks = [];
-  // 기간 첫날이 든 주의 화요일(일·월이면 지난 화요일 — 그 주는 잘려서 비고 빠진다)
-  for (let tue = a - ((new Date(a).getUTCDay() + 5) % 7) * DAY_MS; tue <= b; tue += 7 * DAY_MS) {
+  // 기간 첫날이 든 주의 시작 날(주 시작 요일 = 휴무 다음 날 — 일·월 휴무면 화, 금·토 휴무면 일. 휴무 날이면 지난 주 — 잘려서 비고 빠진다)
+  const sd = weekStartDow(offWeekly);
+  for (let tue = weekStartOf(a, sd); tue <= b; tue += 7 * DAY_MS) {
     const s0 = Math.max(tue, a);
     const e0 = Math.min(tue + 6 * DAY_MS, b);
     let s = s0;
