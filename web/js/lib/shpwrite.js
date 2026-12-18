@@ -30,7 +30,8 @@ export function polyLine(parts) {
 /** 138차 영상 조사 현황 [바운더리 이름 → SHP]: 바운더리 폴리곤(ring 목록 [[[lon,lat],…],…] — DB polygon 모양)을 Polygon(5) 한 레코드로.
  * ring은 닫고(처음 점 = 끝 점), SHP 규칙대로 시계 방향(바깥)으로 돌린다 — 바운더리 ring은 합집합(구멍 없음).
  * → [{name, data}] bid.shp·.shx·.dbf(BID·LEN_M)·.prj·.cpg. 점이 3개 미만인 ring은 뺀다. */
-export function polygonShpFiles(bid, rings, length_m = 0) {
+/** 바운더리 ring 목록 → Polygon(5) 레코드 내용(ring 닫기·시계 방향). 쓸 ring이 없으면 Null(0) 레코드. */
+export function polygonRecord(rings) {
   const parts = (rings ?? []).filter((r) => r?.length >= 3).map((r) => {
     const ring = r.map(([x, y]) => [x, y]);
     const [a, z] = [ring[0], ring[ring.length - 1]];
@@ -41,7 +42,32 @@ export function polygonShpFiles(bid, rings, length_m = 0) {
   });
   const rec = parts.length ? polyLine(parts) : new Uint8Array(4);
   if (parts.length) new DataView(rec.buffer).setInt32(0, 5, true); // Polygon — 바이트 모양은 PolyLine과 같다
-  const { shp, shx } = writeShp(5, [rec]);
+  return rec;
+}
+
+const KIND_KO = { main: '메인도로', alley: '골목길' };
+/** 12-18 [바운더리 SHP 내려받기]: 바운더리 여러 개 → 폴리곤 레이어 하나 {base}.shp·.shx·.dbf·.prj·.cpg.
+ * 속성 = BID·KIND(메인도로/골목길)·STATUS·ASSIGNEE·LEN_M·DONE_M·START_D·END_D·WEEK. 폴리곤 없는 것은 부르는 쪽이 뺀다. */
+export function boundaryLayerFiles(base, boundaries) {
+  const { shp, shx } = writeShp(5, boundaries.map((b) => polygonRecord(b.polygon)));
+  const fields = [
+    { name: 'BID', type: 'C', len: 60 }, { name: 'KIND', type: 'C', len: 12 }, { name: 'STATUS', type: 'C', len: 12 },
+    { name: 'ASSIGNEE', type: 'C', len: 40 }, { name: 'LEN_M', type: 'N', len: 12, dec: 0 }, { name: 'DONE_M', type: 'N', len: 12, dec: 0 },
+    { name: 'START_D', type: 'C', len: 10 }, { name: 'END_D', type: 'C', len: 10 }, { name: 'WEEK', type: 'N', len: 4, dec: 0 },
+  ];
+  const rows = boundaries.map((b) => [b.bid, KIND_KO[b.kind ?? 'alley'], b.status ?? '', b.assignee ?? '', Math.round(b.length_m ?? 0),
+    Math.round(b.done_m ?? 0), b.start_date ?? '', b.end_date ?? '', Number.isFinite(b.week) ? b.week : null]);
+  return [
+    { name: `${base}.shp`, data: shp },
+    { name: `${base}.shx`, data: shx },
+    { name: `${base}.dbf`, data: writeDbf(fields, rows) },
+    { name: `${base}.prj`, data: WGS84_PRJ },
+    { name: `${base}.cpg`, data: 'UTF-8' },
+  ];
+}
+
+export function polygonShpFiles(bid, rings, length_m = 0) {
+  const { shp, shx } = writeShp(5, [polygonRecord(rings)]);
   const fields = [{ name: 'BID', type: 'C', len: 60, dec: 0 }, { name: 'LEN_M', type: 'N', len: 12, dec: 0 }];
   return [
     { name: `${bid}.shp`, data: shp },

@@ -9871,6 +9871,63 @@ scenario('b62_bulk_txt_all_folders_per_assignee', async (page) => {
   }
 });
 
+// 12-18 [바운더리 SHP 내려받기] — 종류·상태 체크박스로 고른 것만 폴리곤 레이어로
+scenario('b1218_boundary_shp_kind_status', async (page) => {
+  const token = await adminLogin(page.request);
+  const { cityId, today } = await cityIdAndToday(page.request, token);
+  await resetBoundaries(page.request, token, cityId);
+  try {
+    const dash = await apiCall(page.request, 'dashboard', { city_id: cityId }, token);
+    await login(page, '배준호', '0000');
+    await waitDlReady(page, 'ZD_001');
+    await bulkBar(page).getByRole('button', { name: '바운더리 SHP 내려받기' }).click();
+    const dlg = page.locator('dialog[aria-label="바운더리 SHP 내려받기"]');
+    await dlg.getByText(`${dash.boundaries.length}개 —`).waitFor();
+    await dlg.getByLabel('메인도로').uncheck();
+    await dlg.getByLabel('전체').uncheck();
+    await dlg.getByLabel('진행예정').check();
+    const want = dash.boundaries.filter((b) => (b.kind ?? 'alley') === 'alley' && b.status === '진행예정' && b.polygon?.some((r) => r?.length >= 3));
+    assert.ok(want.length >= 1, JSON.stringify(dash.boundaries.map((b) => [b.bid, b.status])));
+    await dlg.getByText(`${want.length}개 — 메인도로 0`).waitFor();
+    const z = await zipFrom(page, () => dlg.getByRole('button', { name: '내려받기' }).click(), true);
+    assert.equal(z.name, `테스트시_바운더리SHP_${ymdOf(today)}.zip`);
+    const names = [...z.entries.keys()].sort();
+    assert.deepEqual(names, ['cpg', 'dbf', 'prj', 'shp', 'shx'].map((e) => `테스트시_골목길_바운더리.${e}`).sort());
+    const d = openDbf(new Uint8Array(z.entries.get('테스트시_골목길_바운더리.dbf')).buffer, 'UTF-8');
+    assert.equal(d.count, want.length);
+    for (let i = 0; i < d.count; i++) assert.equal(d.str(i, d.field('STATUS')).trim(), '진행예정');
+    await closeNotice(page, '내려받았습니다');
+  } finally {
+    await resetBoundaries(page.request, token, cityId);
+  }
+});
+
+// 12-18 배분 창 — 묶기(조사자별/주차별) 고르기 · 지시 칸(이 시험 서버엔 AI 키가 없다 → 친절한 오류) · 주차별 미리보기
+scenario('b1218_assign_group_week_and_instruction', withSunMon(async (page) => {
+  const token = await adminLogin(page.request);
+  const { cityId, today } = await cityIdAndToday(page.request, token);
+  const plus = (n) => new Date(Date.parse(today) + n * dayMs).toISOString().slice(0, 10); // 오늘 앞 날은 달력에서 못 고른다
+  await excludeSeedBoundaries(page.request, token, cityId);
+  await addTargetBoundaries(page.request, token, cityId, [
+    { bid: 'AS_W1', length_m: 200000 },
+    { bid: 'AS_W2', length_m: 100000 },
+  ]);
+  await login(page, '배준호', '0000');
+  const dlg = await openAssignDialog(page);
+  const group = dlg.getByRole('radiogroup', { name: '묶는 방법' });
+  assert.equal(await group.getByLabel('조사자별로 가깝게').isChecked(), true);
+  await group.getByLabel('주차별로 가깝게 (한 바퀴)').check();
+  await dlg.getByText('1주차 옆에 2주차').waitFor();
+  for (const n of ['김봉근', '이광수']) await calSet(dlg.locator('.assign-row', { hasText: n }), [plus(2), plus(12)]);
+  await dlg.locator('.assign-row', { hasText: '배준호' }).locator('.assign-include').uncheck();
+  await dlg.getByRole('button', { name: '지시 읽기' }).click();
+  await dlg.getByText('지시를 적으세요').waitFor();
+  await dlg.getByLabel('배분 지시').fill('김봉근은 북쪽 위주로');
+  await dlg.getByRole('button', { name: '지시 읽기' }).click();
+  await dlg.getByText(/지시를 읽지 못했습니다|권한이 없습니다/).waitFor({ timeout: 20_000 });
+  await dlg.getByRole('button', { name: '미리보기' }).click();
+  await dlg.getByText(/배분 대상 2개/).waitFor();
+}));
 // 79차(사용자 "조사자별로 필터 후 바운더리 선택하면 선택 내려받기 버튼 활성화가 안돼"): 탭을 누르지 않고 스크롤로 골목길 표에 가서
 // 조사자로 거른 뒤 고르면 [선택 내려받기 (1)]이 켜지고 탭도 골목길 — 고른 표가 지금 탭(스크롤 따라가기는 표를 다시 그리면 끊겼다).
 // 메인도로 표에서 고르면 메인도로 탭·그 표 개수. 화면을 통째로 새로 그려도(쓰기 뒤 새로고침) 탭이 첫 탭으로 돌아가지 않는다.

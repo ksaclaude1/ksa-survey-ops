@@ -17,6 +17,7 @@ import { el, button, askDialog, notice } from './dom.js';
 import { saveFile } from './savedir.js';
 import { selectionOf } from './boundary_edit.js';
 import { apiErrorText } from './errors.js';
+import { shpButton } from './shpdownload.js';
 
 const kindOf = (b) => b.kind ?? 'alley';
 const ALL = '\u0000all';
@@ -232,7 +233,7 @@ export function bulkTools(dash, { single, rerender }) {
     }, 'btn bulk-pending');
     const all = button('전체 내려받기', () => canBulk(me, 'all') && run(bs, '바운더리_전체', true), 'btn bulk-all');
     all.title = 'zip 하나 — 조사자별 폴더(배정 없음 = 미배정/, 메인도로 = 메인도로/{조사자}/)';
-    out.push(pend, all);
+    out.push(pend, all, shpButton(dash)); // 12-18 종류·상태 골라 바운더리 SHP
   } else if (me.is_surveyor) {
     const mine = bulkScope(bs, 'pending', me.name);
     const pend = button(`내 진행예정 내려받기 ${mine.length}개`, () => canBulk(me, 'pending', me.name) && run(bulkScope(dash.boundaries ?? [], 'pending', me.name), `${me.name}_진행예정`, false), 'btn bulk-pending');
