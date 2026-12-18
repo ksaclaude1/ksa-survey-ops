@@ -2,8 +2,9 @@
 // setWebhook secret_token이 맞아야 받고, 바로 200을 돌려준 뒤 처리는 뒤에서(defer).
 //  - 1:1은 모든 글, 단톡방은 /로 시작·@봇 부름·봇 글에 답장만(봇 개인정보 모드는 꺼 둔다 — 한글 /명령도 받게). 안 부른 글은 기록도 안 한다.
 //    예외: 그 사람에게 확인 기다리는 명령이 있으면 부르지 않은 "예/아니오"도 받는다(없으면 조용히 넘어감).
-//  - /start·/id = 내 텔레그램 ID 알려 주기(등록 전에도 — 관리자가 웹 [설정] 「텔레그램 비서」에 넣는다).
-//  - 목록(bot_users)에 없거나 꺼진 사람은 "등록 안 됨"만. 같은 메시지는 한 번만. 대화 기억·확인은 방·사람마다(chat = '{방}:{사람}').
+//  - 연결(12-17) = 웹 [텔레그램 연결] 링크의 /start 토큰, 또는 1:1에 「이름 PIN」. /start·/id(토큰 없이) = 내 텔레그램 ID와 연결 방법.
+//    12-18부터 웹 [설정] 「텔레그램 비서」는 연결한 사람의 [사용]·[명령 가능]만 바꾼다(ID 입력 칸 없음).
+//  - 목록(bot_users)에 없거나 꺼진 사람은 "연결 안 됨"만. 같은 메시지는 한 번만. 대화 기억·확인은 방·사람마다(chat = '{방}:{사람}').
 //  - 명령은 brain이 pending으로 돌려주면 "실행할까요? (예/아니오)"를 묻고, 그 사람의 다음 글이 "예"(코드가 판정)면 실행(10분 안).
 import { makeDb, type Db } from '../upload-session/db.ts';
 import type { Env } from '../upload-session/auth.ts';
@@ -273,7 +274,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
         mine.length ? '📌 내가 저장한 명령:' : '📌 저장한 명령 없음', ...mine.map((s) => `/${s.name} — ${s.body}`),
       ].join('\n')));
     }
-    if (user.guest && (cmd === '저장' || cmd === '삭제')) return void (await reply('명령 저장은 등록된 사람만 됩니다(/start로 ID를 받아 관리자에게).'));
+    if (user.guest && (cmd === '저장' || cmd === '삭제')) return void (await reply('명령 저장은 연결한 사람만 됩니다(웹 [텔레그램 연결] → [시작] 한 번).'));
     if (cmd === '저장') {
       const name = (rest.split(/\s+/)[0] ?? '').replace(/^\/+/, '').toLowerCase();
       const body = rest.slice(rest.split(/\s+/)[0]?.length ?? 0).trim();

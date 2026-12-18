@@ -11016,6 +11016,47 @@ scenario('b101_past_day_submissions_and_people_as_of', async (page) => {
   }
 });
 
+// 12-18 사용자 「텔레그램 연결 모달 창에 사용방법 ppt 내려 받을 수 있게」 · 「추천대로 ID 칸 빼고 목록만 남겨줘」:
+// 연결 창 [사용법 PPT 받기] = 링크를 못 만들어도(dev엔 봇 설정 없음) 받아진다 · [설정] 「텔레그램 비서」 = 연결한 사람만, ID 칸 없음,
+// 저장 직전 다시 읽어 그새 연결한 사람은 남긴다. B1218TG_SHOT=<폴더>면 두 화면을 찍는다.
+scenario('b1218_tg_guide_and_bot_users_list', async (page) => {
+  const token = await adminLogin(page.request);
+  const setRows = (rows) => apiCall(page.request, 'bot_users_set', { rows }, token);
+  const shot = (loc, n) => process.env.B1218TG_SHOT && loc.screenshot({ path: join(process.env.B1218TG_SHOT, `${n}.png`) });
+  const two = [{ name: '배준호', tg_id: '821000001', can_command: true }, { name: '김봉근', tg_id: '821000002' }];
+  await setRows(two);
+  try {
+    await login(page, '배준호', '0000');
+    await sideClick(page, '텔레그램 연결');
+    const conn = page.getByRole('dialog', { name: '텔레그램 연결' });
+    await conn.getByText('텔레그램 봇 설정이 아직 없습니다').waitFor({ timeout: 15_000 });
+    await shot(conn, 'tg-connect');
+    const [dl] = await Promise.all([page.waitForEvent('download'), conn.getByRole('link', { name: '사용법 PPT 받기' }).click()]);
+    assert.equal(dl.suggestedFilename(), '텔레그램_비서_사용법.pptx');
+    assert.equal(readFileSync(await dl.path()).subarray(0, 2).toString(), 'PK'); // pptx = zip
+    await conn.getByRole('button', { name: '닫기' }).click();
+
+    await sideClick(page, '설정');
+    const dlg = page.locator('dialog.dlg');
+    const list = dlg.getByRole('group', { name: '텔레그램 비서를 연결한 사람' });
+    await list.getByLabel('배준호 사용').waitFor();
+    assert.equal(await list.locator('input:not([type=checkbox])').count(), 0, 'ID 칸이 남음');
+    assert.equal(await list.getByLabel('이광수 사용').count(), 0, '연결 안 한 사람이 보임');
+    assert.ok(await list.getByLabel('김봉근 명령 가능').isDisabled());
+    assert.ok(await list.getByLabel('배준호 명령 가능').isChecked());
+    await setRows([...two, { name: '이광수', tg_id: '821000003' }]); // 목록을 연 뒤 이광수가 [텔레그램 연결]
+    await list.getByLabel('김봉근 사용').uncheck();
+    await shot(list.locator('xpath=..'), 'tg-settings');
+    await dlg.getByRole('button', { name: '텔레그램 비서 저장' }).click();
+    await dlg.getByText('저장했습니다 (2명 사용)').waitFor();
+    const { rows } = await apiCall(page.request, 'bot_users_get', {}, token);
+    assert.deepEqual(rows.map((r) => `${r.name}:${r.enabled}:${r.can_command}:${r.tg_id}`).sort(),
+      ['김봉근:false:false:821000002', '배준호:true:true:821000001', '이광수:true:false:821000003']);
+  } finally {
+    await setRows([]);
+  }
+});
+
 const only = process.argv[2];
 const server = spawn(process.execPath, [fileURLToPath(new URL('../../scripts/dev_server.mjs', import.meta.url))], {
   stdio: ['ignore', 'pipe', 'pipe'],

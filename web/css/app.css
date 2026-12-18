@@ -1534,3 +1534,5 @@ select:disabled { cursor: default; }
 .bot-user input:not([type=checkbox]) { min-height: var(--h-sm); height: var(--h-sm); padding: 0 8px; }
 .bot-user input[type=checkbox]:disabled + * , .bot-user label:has(input:disabled) { color: var(--muted, #94a3b8); }
 @media (max-width: 600px) { .bot-user { grid-template-columns: 1fr auto; } .bot-user input:not([type=checkbox]) { grid-column: 1 / -1; grid-row: 2; } }
+/* 12-18 ID 칸을 뺀 줄: [사용 이름] · [명령 가능] 두 칸 */
+.bot-user.two { grid-template-columns: minmax(7em, 1fr) auto; }

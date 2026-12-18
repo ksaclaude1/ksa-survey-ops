@@ -622,71 +622,64 @@ function statusTabField() {
     save: '현황 탭 볼 사람 저장', note: '체크한 관리자의 업로더에만 [현황] 탭이 보입니다(업로더를 다시 켜면 반영)' });
 }
 
-/** 12-16 사용자 「사용할 수 있는 사람 체크해서 정하게 해줘」: 텔레그램 비서(사용자 「텔레그램으로 하자」) — 사람마다 [사용]·텔레그램 ID·[명령 가능](관리자만).
- * 목록에 없거나 [사용]이 꺼진 사람은 비서가 답하지 않는다. 저장 = 통째로(bot_users_set). */
+/** 12-16 사용자 「사용할 수 있는 사람 체크해서 정하게 해줘」: 텔레그램 비서(사용자 「텔레그램으로 하자」).
+ * 12-18 사용자 「추천대로 ID 칸 빼고 목록만 남겨줘」: 연결은 각자 [텔레그램 연결](12-17 — 서버가 [사용]·관리자 [명령 가능]을 저절로 켬)이라
+ * ID 입력 칸을 뺐다 → 연결한 사람 목록에서 [사용](끄면 못 쓰고 다시 연결도 막힘)·[명령 가능](관리자만)만 바꾼다.
+ * 저장 = 통째로(bot_users_set)라 저장 직전에 다시 읽어, 그새 연결한 사람·바뀐 ID·로그아웃은 그대로 두고 보이는 사람의 체크 두 개만 바꾼다. */
 export function botUsersField() {
   const box = el('div', 'field');
   const table = el('div', 'bot-users');
   table.setAttribute('role', 'group');
-  table.setAttribute('aria-label', '텔레그램 비서 쓸 사람');
+  table.setAttribute('aria-label', '텔레그램 비서를 연결한 사람');
   const msg = el('p', 'dlg-msg');
   msg.setAttribute('role', 'alert');
   const saveBtn = button('텔레그램 비서 저장', () => save(), 'btn sm');
   saveBtn.disabled = true;
-  box.append(el('label', null, '텔레그램 비서'), table, saveBtn, msg,
-    el('p', 'field-note', 'ID = 텔레그램에서 봇에게 /start 를 보내면 나오는 숫자. 단톡방에서는 @봇이름 또는 /로 시작해 부릅니다. [명령 가능] = 계산 다시·ETC 병합·iWizard·N1 요청을 시킬 수 있음(관리자만, 실행 전 "예" 확인)'));
+  box.append(el('label', null, '텔레그램 비서 — 연결한 사람'), table, saveBtn, msg,
+    el('p', 'field-note', '연결은 각자 위쪽 [텔레그램 연결]로 합니다(관리자는 [명령 가능]이 저절로 켜짐). [사용]을 끄면 그 사람은 비서를 못 쓰고 다시 연결도 안 됩니다. [명령 가능] = 계산 다시·ETC 병합·iWizard·N1 요청을 시킬 수 있음(관리자만, 실행 전 "예" 확인)'));
   const rows = [];
-  let keep = []; // 리뷰: 목록에 안 보이는 사람(숨김 등)의 저장 줄은 그대로 둔다(통째 저장에서 지워지지 않게)
   loadList(msg, () => call('bot_users_get'), ({ rows: saved, users }) => {
     table.replaceChildren();
     rows.length = 0;
-    const by = new Map(saved.map((r) => [r.name, r]));
-    const shown = new Set(users.map((u) => u.name));
-    keep = saved.filter((r) => !shown.has(r.name));
-    for (const u of users) {
-      const r = by.get(u.name);
-      const line = el('div', 'bot-user');
+    const admin = new Map(users.map((u) => [u.name, u.is_admin]));
+    for (const r of saved) {
+      if (!admin.has(r.name)) continue; // 숨김·비활성 사람 줄은 안 보이고, 저장 때 그대로 남는다
+      const line = el('div', 'bot-user two');
       const on = el('input');
       on.type = 'checkbox';
-      on.checked = Boolean(r?.enabled);
-      on.setAttribute('aria-label', `${u.name} 사용`);
-      const tg = el('input');
-      tg.inputMode = 'numeric';
-      tg.value = r?.tg_id ?? '';
-      tg.placeholder = '텔레그램 ID';
-      tg.setAttribute('aria-label', `${u.name} 텔레그램 ID`);
+      on.checked = Boolean(r.enabled);
+      on.setAttribute('aria-label', `${r.name} 사용`);
       const cmd = el('input');
       cmd.type = 'checkbox';
-      cmd.checked = Boolean(r?.can_command);
-      cmd.disabled = !u.is_admin;
-      cmd.setAttribute('aria-label', `${u.name} 명령 가능`);
+      cmd.checked = Boolean(r.can_command);
+      cmd.disabled = !admin.get(r.name);
+      cmd.setAttribute('aria-label', `${r.name} 명령 가능`);
       const useLab = el('label');
-      useLab.append(on, ` ${u.name}`);
+      useLab.append(on, ` ${r.name}`);
       const cmdLab = el('label');
       cmdLab.append(cmd, ' 명령 가능');
-      line.append(useLab, tg, cmdLab);
+      line.append(useLab, cmdLab);
       table.append(line);
-      rows.push({ name: u.name, on, tg, cmd });
+      rows.push({ name: r.name, on, cmd });
     }
-    saveBtn.disabled = false;
+    if (!rows.length) table.append(el('p', 'field-note', '아직 연결한 사람이 없습니다'));
+    saveBtn.disabled = !rows.length;
   });
 
   async function save() {
     msg.textContent = '';
-    // ID를 넣은 사람만 저장(꺼 둔 사람도 ID는 남긴다 — 다시 켜기 쉽게)
-    const picked = rows.filter((r) => r.tg.value.trim())
-      .map((r) => ({ name: r.name, tg_id: r.tg.value.trim(), enabled: r.on.checked, can_command: r.cmd.checked && !r.cmd.disabled }));
-    if (rows.some((r) => r.on.checked && !r.tg.value.trim())) {
-      msg.textContent = '[사용]을 켠 사람은 텔레그램 ID를 넣어 주세요';
-      return;
-    }
     saveBtn.disabled = true;
     try {
-      await call('bot_users_set', { rows: [...picked, ...keep] }, { key: 'bot_users_set' });
-      msg.textContent = `저장했습니다 (${picked.filter((r) => r.enabled).length}명 사용)`;
+      const { rows: now } = await call('bot_users_get');
+      const pick = new Map(rows.map((r) => [r.name, r]));
+      const out = now.map((r) => {
+        const p = pick.get(r.name);
+        return p ? { ...r, enabled: p.on.checked, can_command: p.cmd.checked && !p.cmd.disabled } : r;
+      });
+      await call('bot_users_set', { rows: out }, { key: 'bot_users_set' });
+      msg.textContent = `저장했습니다 (${out.filter((r) => r.enabled).length}명 사용)`;
     } catch (e) {
-      msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', bad_request: 'ID는 숫자만, 같은 ID가 두 번 있으면 안 됩니다',
-        fallback: '저장하지 못했습니다 — 다시 시도해 주세요' });
+      msg.textContent = apiErrorText(e, { forbidden: '관리자만 할 수 있습니다', fallback: '저장하지 못했습니다 — 다시 시도해 주세요' });
     } finally {
       saveBtn.disabled = false;
     }
@@ -882,7 +875,7 @@ export function openSettings(dash) {
     failureLogField(), // 170차: 실패 로그(iWizard 오류 창·로그 포함, 계산·ETC·통제정보·웹훅)
     iwizardNotifyField(), // 12-08: iWizard 업로드 완료 알림 받을 사람(업로더)
     statusTabField(), // 12-15: 업로더 [현황] 탭 볼 관리자
-    botUsersField(), // 12-16: 텔레그램 비서 쓸 사람·ID·명령 가능
+    botUsersField(), // 12-16 텔레그램 비서 — 12-18 연결한 사람 목록(사용·명령 가능)만
     botGroupsField(), // 12-16: 허가한 단톡방(등록 안 한 사람도 보기 기능)
     errorsField(), // 12-17: 문제 기록(error_report로 알린 오류)
   );

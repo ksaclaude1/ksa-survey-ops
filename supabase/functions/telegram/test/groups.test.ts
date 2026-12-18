@@ -57,7 +57,7 @@ test('12-16 허가한 단톡방: 손님은 보기만', async (t) => {
   await say(group, '/iwizard');
   assert.match(sent.at(-1)!.text, /명령 권한이 없습니다/);
   await say(group, '/저장 어제 어제 현황');
-  assert.match(sent.at(-1)!.text, /등록된 사람만/);
+  assert.match(sent.at(-1)!.text, /연결한 사람만.*텔레그램 연결/);
   await say(group, '/weekly'); // 위클리는 됨(버튼 글)
   assert.match(sent.at(-1)!.text, /^위클리 캡처/);
 
