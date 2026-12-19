@@ -58,37 +58,51 @@ export const WEB_DENY: readonly string[] = [
 ];
 
 const bad = (why: string) => new HttpError(400, 'bad_request', why);
-const SECRET = /(^|_)(pin|secret|token|key|password|par)(_|$)/i; // pinned 같은 칸은 안 걸리게 낱말 단위
+// 12-19 리뷰: 비밀값(PIN·키·토큰)은 마스킹이 아니라 거절 — 미리보기·detail·DB 어디에도 안 들어간다. pinned 같은 칸은 낱말 단위라 안 걸린다.
+const SECRET_KEY = /^(pin|secret|token|password|par)$|_(key|secret|token|pin|par|password)$/i;
+const SECRET_SETTING = /key|secret|token|pin|par/i; // settings_set의 key(maps_api_key 등)
+const SECRET_WHY = '비밀값은 웹 화면에서 직접 넣어 주세요';
+const ADMIN_WHY = '관리자 계정·관리자 권한·PIN은 웹에서 직접 바꿔 주세요';
 const cut = (s: string, n = 1500) => (s.length > n ? `${s.slice(0, n)}…` : s);
-const shown = (body: Record<string, unknown>) => cut(JSON.stringify(body, (k, v) => (SECRET.test(k) ? '(숨김)' : v)));
+const hasSecret = (v: unknown): boolean =>
+  Array.isArray(v) ? v.some(hasSecret) : !!v && typeof v === 'object' && Object.entries(v).some(([k, x]) => (SECRET_KEY.test(k) && x != null && x !== '') || hasSecret(x));
 
-function parse(input: Record<string, unknown>): { action: string; body: Record<string, unknown> } {
+type Fn = (ctx: AppCtx, body: Record<string, unknown>) => Promise<unknown> | unknown;
+const TABLE = ACTION_TABLE as Record<string, Fn>;
+
+/** 사용자 동작: 관리자 권한 주기·관리자(또는 숨은) 계정 고치기·지우기는 거절. 대상이 목록(숨은 계정 제외)에 없으면 새 사람(user_save create)만 허용 — 모르면 거절. */
+async function guardUser(ctx: AppCtx, action: string, body: Record<string, unknown>) {
+  if (action === 'user_save' && body.admin === true) throw bad(ADMIN_WHY);
+  const target = typeof body.name === 'string' ? body.name.normalize('NFC') : '';
+  const out = await TABLE.users(ctx, {}) as { users?: { name?: string; is_admin?: boolean }[] };
+  const row = out?.users?.find((u) => u.name?.normalize('NFC') === target);
+  if (row ? row.is_admin !== false : !(action === 'user_save' && body.create === true)) throw bad(ADMIN_WHY);
+}
+
+async function parse(ctxFor: (name: string) => AppCtx, who: string, input: Record<string, unknown>): Promise<{ action: string; body: Record<string, unknown> }> {
   const { action, body } = input;
   if (typeof action !== 'string' || !action) throw bad('action(웹 동작 이름)이 없습니다');
   if (!(WEB_ALLOW as readonly string[]).includes(action) || !Object.hasOwn(ACTION_TABLE, action)) throw bad(`${action}는 웹 동작으로 부를 수 없습니다(없거나 읽기·로그인·비밀값 동작) — 읽기는 전용 도구를 쓰세요`);
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('body가 객체가 아닙니다');
-  return { action, body: body as Record<string, unknown> };
+  const b = body as Record<string, unknown>;
+  if (hasSecret(b) || (action === 'settings_set' && SECRET_SETTING.test(String(b.key)))) throw bad(SECRET_WHY);
+  if (action === 'user_save' || action === 'user_rename' || action === 'user_delete') await guardUser(ctxFor(who), action, b);
+  return { action, body: b };
 }
 
 export function webKind(ctxFor: (name: string) => AppCtx): KindOps {
   return {
-    async preview(_user, input) {
-      const { action, body } = parse(input);
+    async preview(user, input) {
+      const { action, body } = await parse(ctxFor, user.name, input);
       return {
         kind: 'web', summary: `웹 동작 ${action}`, detail: { action, body }, preview: {}, undoable: false,
-        text: `웹 동작 ${action}\n${shown(body)}\n되돌리기 없음`,
+        text: `웹 동작 ${action}\n${cut(JSON.stringify(body))}\n되돌리기 없음`,
       };
     },
     async execute(user, change) {
-      const { action, body } = parse(change.detail);
-      try {
-        const out = await (ACTION_TABLE as Record<string, (ctx: AppCtx, body: Record<string, unknown>) => Promise<unknown> | unknown>)[action](ctxFor(user.name), body);
-        return `${action} 완료 — ${cut(JSON.stringify(out ?? null) ?? 'null')}`;
-      } catch (e) {
-        // 허용 목록은 전부 관리자 동작 — 관리자인데 403이면 소유자 전용
-        if (e instanceof HttpError && e.status === 403) throw new HttpError(403, 'owner_only');
-        throw e;
-      }
+      const { action, body } = await parse(ctxFor, user.name, change.detail); // 실행 때도 같은 검사(403 등 실제 이유는 그대로 올라간다)
+      const out = await TABLE[action](ctxFor(user.name), body);
+      return `${action} 완료 — ${cut(JSON.stringify(out ?? null) ?? 'null')}`;
     },
   };
 }

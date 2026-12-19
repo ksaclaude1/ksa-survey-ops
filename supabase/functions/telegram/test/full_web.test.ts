@@ -16,7 +16,12 @@ function rig(fail?: HttpError) {
   const names: string[] = [];
   const ctxFor = (name: string) => {
     names.push(name);
-    return { name, db: { rpc: async (fn: string, args: Record<string, unknown>) => { calls.push({ fn, args }); if (fail) throw fail; return { ok: true }; } } } as unknown as AppCtx;
+    return { name, db: { rpc: async (fn: string, args: Record<string, unknown>) => {
+      calls.push({ fn, args });
+      if (fn === 'app_users') return { users: [{ name: '배준호', is_admin: true }, { name: '김조사', is_admin: false }, { name: '이조사', is_admin: false }] }; // 숨은 계정(admin)은 목록에 없다
+      if (fail) throw fail;
+      return { ok: true };
+    } } } as unknown as AppCtx;
   };
   return { calls, names, ops: webKind(ctxFor) };
 }
@@ -68,8 +73,35 @@ test('실행 때도 허용 목록을 다시 본다', async () => {
   assert.equal(calls.length, 0);
 });
 
-test('owner 전용 403은 「소유자만」 글', async () => {
+test('403은 실제 이유 그대로(소유자만으로 바꾸지 않는다)', async () => {
   const { ops } = rig(new HttpError(403, 'forbidden'));
   await assert.rejects(ops.execute(admin, asChange({ action: 'notice_delete', body: { id: 7 } })),
-    (e: unknown) => e instanceof HttpError && errText(e) === '권한이 없습니다(소유자만)');
+    (e: unknown) => e instanceof HttpError && e.code === 'forbidden' && errText(e) === '권한이 없습니다(관리자만)');
+});
+
+test('비밀값은 거절 — 아무것도 저장·실행되지 않는다', async () => {
+  const { ops, calls } = rig();
+  const why = (e: unknown) => e instanceof HttpError && e.code === 'bad_request' && /비밀값/.test(e.detail ?? '');
+  await assert.rejects(ops.preview(admin, { action: 'settings_set', body: { key: 'maps_api_key', value: 'AIzaSECRET' } }), why);
+  await assert.rejects(ops.preview(admin, { action: 'user_save', body: { name: '김조사', pin: '1234', admin: false } }), why);
+  await assert.rejects(ops.execute(admin, asChange({ action: 'settings_set', body: { key: 'maps_api_key', value: 'x' } })), why);
+  assert.equal(calls.filter((c) => c.fn !== 'app_users').length, 0);
+  const ok = await ops.preview(admin, { action: 'notice_save', body: { title: 't', pinned: true } }); // pinned는 비밀 칸이 아님
+  assert.match(ok.text, /"pinned":true/);
+  await ops.preview(admin, { action: 'settings_set', body: { key: 'deadline', value: '09:00' } });
+});
+
+test('관리자 권한 주기·관리자 계정 고치기는 거절, 일반 조사자는 허용', async () => {
+  const { ops, calls } = rig();
+  const why = (e: unknown) => e instanceof HttpError && e.code === 'bad_request' && /관리자 계정/.test(e.detail ?? '');
+  await assert.rejects(ops.preview(admin, { action: 'user_save', body: { name: '김조사', admin: true } }), why); // 권한 주기
+  await assert.rejects(ops.preview(admin, { action: 'user_save', body: { name: '배준호', admin: false, active: true } }), why); // 관리자 고치기
+  await assert.rejects(ops.preview(admin, { action: 'user_rename', body: { name: '배준호', new_name: '다른이름' } }), why);
+  await assert.rejects(ops.preview(admin, { action: 'user_delete', body: { name: 'admin', confirm_name: 'admin' } }), why); // 숨은 계정 = 목록에 없음
+  await assert.rejects(ops.preview(admin, { action: 'user_save', body: { name: '모르는사람', admin: false } }), why); // 새 사람은 create:true만
+  await assert.rejects(ops.execute(admin, asChange({ action: 'user_rename', body: { name: '배준호', new_name: 'x' } })), why);
+  assert.equal(calls.filter((c) => c.fn !== 'app_users').length, 0);
+  await ops.preview(admin, { action: 'user_rename', body: { name: '김조사', new_name: '김조사2' } });
+  await ops.preview(admin, { action: 'user_save', body: { name: '이조사', admin: false, is_surveyor: true, active: true } });
+  await ops.preview(admin, { action: 'user_save', body: { name: '새사람', admin: false, create: true } });
 });
