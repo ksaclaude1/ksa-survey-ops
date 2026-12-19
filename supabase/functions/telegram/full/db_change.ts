@@ -42,7 +42,7 @@ export const DB_CHANGE_TOOL: ToolDef = {
 };
 
 type Row = Record<string, unknown>;
-type Meta = { cols: string[]; gen: Set<string>; pk: string[]; kids: string | null };
+type Meta = { cols: string[]; gen: Set<string>; pk: string[]; hidden: boolean; kids: string | null; blocked: string | null };
 type Rec = Omit<ChangeRow, 'seq'>;
 type Done = { prev: OpPreview; recs: Rec[] };
 
@@ -102,7 +102,38 @@ function cleanWhere(at: string, where: unknown): string {
   if (/;|--|\/\*/.test(w)) throw bad(`${at}: where에 ; -- /* 는 쓸 수 없습니다(조건식 하나만)`);
   // reader와 같은 금지 함수(set_config로 역할 되돌리기 등) — 따옴표 이름 우회까지
   if (FORBIDDEN.test(w.replaceAll('"', ''))) throw bad(`${at}: where에 쓸 수 없는 함수가 있습니다`);
+  const bare = outside(at, w);
+  // 12-19 리뷰: 밖으로 보내는 함수(pg_net net.http_*, extensions.http*)·다른 스키마(vault 등) — 스키마 이름 붙은 이름과 http로 시작하는 호출을 막는다.
+  // 표 이름 붙은 칸(notices.id)도 같이 막힌다 — 칸 이름만 쓰게 한다.
+  if (/[A-Za-z_][A-Za-z0-9_$]*\s*\.\s*[A-Za-z_]/.test(bare)) throw bad(`${at}: where에 스키마·표 이름을 붙인 이름(net.x 등)은 쓸 수 없습니다 — 칸 이름만 써 주세요`);
+  if (/\bhttp\w*\s*\(/i.test(bare)) throw bad(`${at}: where에 http 함수는 쓸 수 없습니다`);
   return w;
+}
+
+/** 12-19 리뷰: where가 `(…)` 밖으로 나가 다른 표 행을 끌어오지 못하게 — 따옴표 밖 괄호가 0 아래로 안 내려가고 0으로 끝나야 한다.
+ *  돌려주는 값 = 따옴표 밖 글('…' → '', "…" → 안의 이름). \와 따옴표 밖 $는 안 받는다 — E'\''·$tag$…$tag$를 PG와 다르게 읽으면
+ *  괄호를 숨길 수 있어서(그 둘이 없으면 '…'·"…"는 겹따옴표까지 이 읽기와 PG가 같다). */
+function outside(at: string, w: string): string {
+  if (w.includes('\\')) throw bad(`${at}: where에 \\ 는 쓸 수 없습니다`);
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < w.length; i++) {
+    const ch = w[i];
+    if (ch === "'" || ch === '"') {
+      const end = w.indexOf(ch, i + 1);
+      if (end < 0) throw bad(`${at}: where의 따옴표가 닫히지 않았습니다`);
+      out += ch === "'" ? "''" : w.slice(i + 1, end).replace(/[^A-Za-z0-9_]/g, '_');
+      i = end;
+    } else if (ch === '$') {
+      throw bad(`${at}: where의 따옴표 밖에 $ 는 쓸 수 없습니다`);
+    } else {
+      if (ch === '(') depth++;
+      if (ch === ')' && --depth < 0) throw bad(`${at}: where의 괄호가 맞지 않습니다(조건식 하나만)`);
+      out += ch;
+    }
+  }
+  if (depth !== 0) throw bad(`${at}: where의 괄호가 맞지 않습니다(조건식 하나만)`);
+  return out;
 }
 
 const ROLLBACK = new Error('rollback');
@@ -126,20 +157,31 @@ async function asWriter<T>(begin: Begin, commit: boolean, fn: (exec: Exec) => Pr
   return out as T;
 }
 
-/** ai_writer가 보는 칸(권한 없는 표·칸은 information_schema에 안 나온다), 기본키, 지우면 함께 바뀌는 표(on delete cascade·set null). */
+/** ai_writer가 보는 칸(권한 없는 표·칸은 information_schema에 안 나온다), 기본키, 못 보는 칸이 있는지,
+ *  지우면 함께 바뀌는 표(on delete cascade·set null·set default — cascade는 끝까지 따라감)와 그중 ai_writer가 못 바꾸는 표. */
 async function metaOf(exec: Exec, table: string, cache: Map<string, Meta>): Promise<Meta> {
   const hit = cache.get(table);
   if (hit) return hit;
   const cols = (await exec(`select column_name::text as name, is_generated = 'ALWAYS' as gen from information_schema.columns
      where table_schema = 'public' and table_name = $1 order by ordinal_position`, [table])) as { name: string; gen: boolean }[];
   if (!cols.length) throw bad(`없는 표이거나 바꿀 수 없는 표입니다: ${table}`);
-  const [k] = (await exec(`select array(select a.attname::text from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+  // 12-19 리뷰: FK 동작은 표 주인 권한으로 돈다(ai_writer 막기를 건너뜀) — 지우기가 닿는 표마다 ai_writer가 그 동작(지우기·칸 고치기)을 할 수 있어야 한다
+  const [k] = (await exec(`with recursive x as (select format('public.%I', $1::text)::regclass::oid as t),
+       down(rel) as (select t from x union select f.conrelid from pg_constraint f join down d on f.confrelid = d.rel where f.contype = 'f' and f.confdeltype = 'c'),
+       hit as (select f.conrelid, f.confdeltype, f.conkey from pg_constraint f join down d on f.confrelid = d.rel where f.contype = 'f' and f.confdeltype in ('c', 'n', 'd'))
+     select array(select a.attname::text from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
        where i.indrelid = x.t and i.indisprimary order by array_position(i.indkey::int2[], a.attnum)) as pk,
-     (select string_agg(distinct f.conrelid::regclass::text, ', ') from pg_constraint f
-       where f.contype = 'f' and f.confrelid = x.t and f.confdeltype in ('c', 'n', 'd')) as kids
-     from (select format('public.%I', $1::text)::regclass as t) x`, [table])) as { pk: string[]; kids: string | null }[];
+       (select count(*)::int from pg_attribute where attrelid = x.t and attnum > 0 and not attisdropped) as ncols,
+       (select string_agg(distinct conrelid::regclass::text, ', ') from hit) as kids,
+       (select string_agg(distinct conrelid::regclass::text, ', ') from hit h
+         where case when h.confdeltype = 'c' then not has_table_privilege('ai_writer', h.conrelid, 'DELETE')
+               else not coalesce((select bool_and(has_column_privilege('ai_writer', h.conrelid, c, 'UPDATE')) from unnest(h.conkey) c), false) end) as blocked
+     from x`, [table])) as { pk: string[]; ncols: number; kids: string | null; blocked: string | null }[];
   const names = cols.map((c) => c.name);
-  const m: Meta = { cols: names, gen: new Set(cols.filter((c) => c.gen).map((c) => c.name)), pk: k.pk.every((p) => names.includes(p)) ? k.pk : [], kids: k.kids };
+  const m: Meta = {
+    cols: names, gen: new Set(cols.filter((c) => c.gen).map((c) => c.name)), pk: k.pk.every((p) => names.includes(p)) ? k.pk : [],
+    hidden: Number(k.ncols) > names.length, kids: k.kids, blocked: k.blocked,
+  };
   cache.set(table, m);
   return m;
 }
@@ -150,6 +192,7 @@ async function runOp(exec: Exec, op: DbOp, m: Meta, restore: boolean, expect?: O
   if (unknown.length) throw bad(`${op.table}에 없는(또는 바꿀 수 없는) 칸: ${unknown.join(', ')}`);
   const pkSet = op.op === 'update' ? keys.filter((k) => m.pk.includes(k)) : [];
   if (pkSet.length) throw bad(`기본키 칸(${pkSet.join(', ')})은 db_change로 못 바꿉니다 — web_action을 쓰거나 지우고 다시 넣어 주세요`);
+  if (op.op === 'delete' && m.blocked) throw bad(`${op.table}를 지우면 바꿀 수 없는 표(${m.blocked})의 행도 함께 지워지거나 바뀝니다 — db_change로는 못 합니다(web_action을 쓰세요)`);
   const T = `public.${q(op.table)}`;
   const all = m.cols.map(q).join(', ');
   const pks = m.pk.map(q).join(', ');
@@ -205,8 +248,10 @@ async function runOp(exec: Exec, op: DbOp, m: Meta, restore: boolean, expect?: O
   if (auto.length) warn.push(`boundaries 자동 칸(${auto.join(', ')})은 매일 계산이 다시 씁니다 — 바운더리 상태·완료일은 web_action(조사DB 삭제는 submission_delete)을 먼저 쓰세요`);
   const cascade = op.op === 'delete' && !!m.kids;
   if (cascade) warn.push(`이 표를 가리키는 표(${m.kids})의 행도 함께 지워지거나 바뀝니다 — 그 행은 되돌리기로 안 돌아옵니다`);
+  const lost = op.op === 'delete' && m.hidden; // 다시 넣을 때 못 보는 칸(비밀 칸)이 사라진다
+  if (lost) warn.push(`${op.table}에는 볼 수 없는 칸이 있어 지운 행은 되돌리기로 그대로 안 돌아옵니다`);
   return {
-    prev: { table: op.table, op: op.op, count, sample, hash, undoable: m.pk.length > 0 && !cascade, ...(warn.length ? { warn: warn.join(' · ') } : {}) },
+    prev: { table: op.table, op: op.op, count, sample, hash, undoable: m.pk.length > 0 && !cascade && !lost, ...(warn.length ? { warn: warn.join(' · ') } : {}) },
     recs,
   };
 }

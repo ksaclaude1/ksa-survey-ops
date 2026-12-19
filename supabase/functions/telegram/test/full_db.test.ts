@@ -46,9 +46,26 @@ test('parseOps: 틀린 모양은 한국어 이유로 거절', async (t) => {
   bad({ ops: [{ op: 'insert', table: 'notices', rows: [{ title: 'a', author: 'b' }, { title: 'c' }] }] }, /칸/);
   bad({ ops: [{ op: 'insert', table: 'Notices; drop', rows: [{ title: 'a' }] }] }, /표/);
   bad({ ops: [{ op: 'update', table: 'notices', where: 'true', set: { 'title"; --': 1 } }] }, /칸/);
-  // 맞는 모양은 그대로(where 앞뒤 공백만 뺀다)
+  // 12-19 리뷰: where가 괄호 밖으로 나가 다른 표 행을 「바꾸기 전」으로 보여 주던 길 — 따옴표 밖 괄호가 맞아야 한다
+  const del = (where: string) => ({ ops: [{ op: 'delete', table: 'notices', where }] });
+  bad(del(`true) order by 1 limit 1) q, lateral (select * from other_t where (true`), /괄호/);
+  bad(del(`(true`), /괄호/);
+  bad(del(`true)`), /괄호/);
+  bad(del(`title = 'a`), /따옴표/);
+  bad(del(`title = $$a)$$`), /\$/); // $$ 글·$1은 안 받는다
+  bad(del(`title = E'a\\')'`), /\\/); // 역슬래시는 안 받는다(E''를 PG와 다르게 읽을 수 있어서)
+  // 밖으로 보내는 함수(pg_net·http 확장) — 스키마 이름 붙은 이름, http로 시작하는 호출
+  bad(del(`net.http_get('x') is not null`), /스키마/);
+  bad(del(`"net"."http_get"('x') is not null`), /스키마/);
+  bad(del(`vault . secrets is not null`), /스키마/);
+  bad(del(`http_get('x') is not null`), /http/);
+  bad(del(`"HTTP"('x') is not null`), /http/);
+  // 맞는 모양은 그대로(where 앞뒤 공백만 뺀다) — 따옴표 안의 괄호·점·$는 괜찮다
   assert.deepEqual(parseOps({ ops: [{ op: 'update', table: 'notices', where: ' id = 1 ', set: { title: 'x' } }], reason: '시험' }),
     [{ op: 'update', table: 'notices', where: 'id = 1', set: { title: 'x' } }]);
+  for (const w of [`id = 1 and title like 'a.b'`, `title in ('a)', '(b', 'it''s $5')`, `(id = 1 or (pinned and body <> ''))`, `"title" = 'x' and id > 0.5`, `created_at > now() - interval '1 day'`]) {
+    assert.equal(parseOps(del(w))[0].where, w);
+  }
 
   // 없는 칸·없는 표·조건식 오류는 DB를 봐야 안다 — previewDb가 같은 bad_ops로(모델이 고쳐 다시 부르게 이유를 담아)
   const { begin } = await rig(t);
@@ -77,7 +94,36 @@ test('ai_writer: settings·bot_users·api_keys 쓰기 거절, users.pin_entry �
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'users', where: `name = '배준호'`, set: { pin_entry: 'y' } }] })), isErr('bad_ops', /pin_entry/));
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'settings', where: 'true' }] })), isErr('bad_ops', /settings/));
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'bot_users', where: 'true' }] })), isErr('bad_ops', /bot_users/));
-  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'users', where: `pin_entry = 'x'` }] })), isErr('bad_ops'));
+  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'users', where: `pin_entry = 'x'`, set: { active: false } }] })), isErr('bad_ops'));
+
+  // 12-19 리뷰: ai_reader와 같은 비밀 칸(선점 토큰·텔레그램 방 번호)은 ai_writer도 못 보고 못 쓴다
+  const tok = '00000000-0000-4000-8000-00000000abcd';
+  await pg.query(`insert into iwizard_requests (actor, day, names, status, claim_token) values ('배준호', '2026-12-19', '{배준호}', 'done', '${tok}')`);
+  for (const sql of [`select claim_token from iwizard_requests`, `update iwizard_requests set claim_token = null`, `update iwizard_requests set notify_chat = 1`,
+    `update n1_requests set notify_chat = 1`, `update pc_jobs set notify_chat = 1`]) await assert.rejects(asWriter(sql), /permission denied/, sql);
+  await asWriter(`update iwizard_requests set status = 'failed'`); // 다른 칸은 됨
+  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'iwizard_requests', where: 'true', set: { claim_token: null } }] })), isErr('bad_ops', /claim_token/));
+  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'iwizard_requests', where: `claim_token = '${tok}'` }] })), isErr('bad_ops'));
+  const [d] = await previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'iwizard_requests', where: 'true' }] }));
+  assert.equal(d.count, 1);
+  assert.ok(!JSON.stringify(d).includes(tok) && !('claim_token' in (d.sample[0].before as object)));
+  assert.equal(d.undoable, false); // 다시 넣으면 못 보는 칸이 사라진다
+  assert.match(d.warn ?? '', /볼 수 없는 칸/);
+  const [u] = await previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'iwizard_requests', where: 'true', set: { status: 'done' } }] }));
+  assert.equal(u.undoable, true); // 고치기는 바꾼 칸만 되돌리니 됨
+});
+
+test('지우면 바꿀 수 없는 표까지 함께 지워지는(cascade) 삭제는 거절', async (t) => {
+  const { pg, begin } = await rig(t);
+  await pg.query(`insert into bot_users (name, tg_id, enabled, can_command) values ('배준호', '1001', true, true)`);
+  // users를 지우면 bot_users·bot_full_control … 이 함께 지워진다(FK 동작은 표 주인 권한이라 ai_writer 막기를 건너뜀)
+  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'users', where: `name = '배준호'` }] })), isErr('bad_ops', /bot_users/));
+  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'cities', where: 'false' }] })), isErr('bad_ops', /boundary_overwrites/)); // 행이 없어도
+  assert.deepEqual(await pg.query(`select count(*)::int as n from bot_users`), [{ n: 1 }]);
+  assert.deepEqual(await pg.query(`select count(*)::int as n from users`), [{ n: 1 }]);
+  // 바꿀 수 있는 표로만 이어지면 경고만(boundaries → boundary_days)
+  const [b] = await previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'boundaries', where: 'false' }] }));
+  assert.match(b.warn ?? '', /boundary_days/);
 });
 
 test('미리보기는 아무것도 안 바꾼다, 개수·전후 예시가 맞다', async (t) => {
