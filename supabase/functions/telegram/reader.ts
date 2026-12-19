@@ -2,7 +2,7 @@
 // 읽기 전용·10초 상한을 건 뒤 select 하나를 최대 500행. 막는 건 DB 권한이 하고, 여기선 문장 하나만 받는다.
 import { HttpError } from '../upload-session/errors.ts';
 
-export type Exec = (sql: string) => Promise<unknown[]>;
+export type Exec = (sql: string, params?: unknown[]) => Promise<unknown[]>; // 12-19 params = db_change 값(매개변수로만)
 export type Begin = <T>(fn: (exec: Exec) => Promise<T>) => Promise<T>;
 
 export const MAX_ROWS = 500;
@@ -10,7 +10,7 @@ export const MAX_ROWS = 500;
 // 함수 연결(postgres)에서 set role 했으므로 set_config('role', …)로 다시 바꿀 수 있고, query_to_xml 류는 그 뒤 새 쿼리를 돌린다 —
 // 둘을 이름으로 막고(따옴표·U& 이름 우회 포함), 끝나면 current_user가 그대로 ai_reader인지 본다. 쓰기는 읽기 전용 트랜잭션이 따로 막는다.
 // ponytail: 이름 막기는 목록 방식 — 비서 전용 로그인 역할(AI_READER_DB_URL)로 붙으면 필요 없어진다(내부용이라 지금은 이걸로).
-const FORBIDDEN = /\b(set_config|\w*_to_xml\w*|dblink\w*|lo_\w+|pg_read_\w+|pg_ls_\w+|pg_stat_file|pg_sleep\w*|ts_stat|ts_rewrite|pg_\w*advisory\w*)\b|u&/i;
+export const FORBIDDEN = /\b(set_config|\w*_to_xml\w*|dblink\w*|lo_\w+|pg_read_\w+|pg_ls_\w+|pg_stat_file|pg_sleep\w*|ts_stat|ts_rewrite|pg_\w*advisory\w*)\b|u&/i;
 
 export function cleanSql(sql: unknown): string {
   if (typeof sql !== 'string') throw new HttpError(400, 'bad_sql');

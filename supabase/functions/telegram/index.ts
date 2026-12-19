@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { edgeDefer } from '../upload-session/webhook.ts';
 import { makeDb } from '../upload-session/db.ts';
 import { makeFull } from './full/confirm.ts';
+import { DB_CHANGE_TOOL, dbKind } from './full/db_change.ts';
 import { makeBrain } from './brain.ts';
 import { makeBotHandler } from './handler.ts';
 import type { Begin } from './reader.ts';
@@ -11,11 +12,12 @@ import type { BotEnv } from './tg.ts';
 
 const env = Deno.env.toObject() as unknown as BotEnv;
 const sql = postgres(Deno.env.get('SUPABASE_DB_URL')!, { max: 1, prepare: false, idle_timeout: 20 });
-// 읽기 전용 조회: 한 트랜잭션(끝나면 되돌림 — 읽기 전용이라 바뀌는 것도 없다)
-const begin: Begin = (fn) => sql.begin((tx) => fn((q) => tx.unsafe(q) as unknown as Promise<unknown[]>)) as never;
+// 한 트랜잭션: 읽기 전용 조회(ai_reader) · 12-19 db_change(ai_writer — 미리보기는 rollback, 값은 params로)
+const begin: Begin = (fn) => sql.begin((tx) => fn((q, params) => tx.unsafe(q, params as never) as unknown as Promise<unknown[]>)) as never;
 const tools = makeTools(env, fetch, console.error, begin);
-// 12-19 전체 권한: 종류별 도구는 여기에 등록한다(없으면 change_undo만)
-const full = makeFull(makeDb(env as never, fetch, console.error), {}, console.error);
+// 12-19 전체 권한: 종류별 도구는 여기에 등록한다(change_undo는 늘 있음)
+const fullDb = makeDb(env as never, fetch, console.error);
+const full = makeFull(fullDb, { db_change: { def: DB_CHANGE_TOOL, change: dbKind(begin, fullDb) } }, console.error);
 const brain = makeBrain(env.ANTHROPIC_API_KEY ?? '', fetch, tools.readTool, console.error, undefined,
   { tools: full.tools(), isChange: full.isChange, read: full.read, preview: full.preview });
 

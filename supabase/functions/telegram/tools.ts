@@ -90,6 +90,9 @@ const ERR: Record<string, string> = {
   github_not_configured: 'GitHub 연결이 설정되지 않았습니다', compute_running: '이미 계산 중입니다', dispatch_failed: 'GitHub 실행 요청이 실패했습니다',
   not_found: '없습니다', bad_sql: 'select 한 문장만, 쓸 수 없는 함수 없이 써 주세요',
   reader_unavailable: '자유 조회 설정이 안 되어 있습니다(관리자: ai_reader 마이그레이션 확인)',
+  // 12-19 전체 권한 db_change
+  bad_ops: '도구 입력이 맞지 않습니다', stale: '그새 데이터가 바뀌었습니다 — 다시 말씀해 주세요',
+  writer_unavailable: 'DB 바꾸기 설정이 안 되어 있습니다(관리자: ai_writer 마이그레이션 확인)',
 };
 export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? e.code : e instanceof Error && /permission denied/.test(e.message) ? '볼 수 없는 표·칸입니다' : '처리하지 못했습니다');
 

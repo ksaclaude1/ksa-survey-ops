@@ -13,8 +13,8 @@ export type Pg = {
   query(sql: string, params?: unknown[]): Promise<unknown[]>;
   exec(sql: string): Promise<void>; // 여러 문장(마이그레이션 파일 다시 돌리기)
   close(): Promise<void>;
-  // 12-16 왓츠앱 읽기 전용 조회 시험: 한 트랜잭션 안에서 문장 하나씩(운영은 postgres.js sql.begin)
-  transaction<T>(fn: (exec: (sql: string) => Promise<unknown[]>) => Promise<T>): Promise<T>;
+  // 12-16 왓츠앱 읽기 전용 조회 시험: 한 트랜잭션 안에서 문장 하나씩(운영은 postgres.js sql.begin). 12-19 params(db_change)
+  transaction<T>(fn: (exec: (sql: string, params?: unknown[]) => Promise<unknown[]>) => Promise<T>): Promise<T>;
 };
 
 const MIGRATIONS = new URL('../../../migrations/', import.meta.url);
@@ -83,6 +83,6 @@ export async function makePg(next: FetchFn = notFound): Promise<Pg> {
     query: async (sql, params) => (await db.query(sql, params)).rows,
     exec: async (sql) => void (await db.exec(sql)),
     close: () => db.close(),
-    transaction: (fn) => db.transaction((tx) => fn(async (sql) => (await tx.query(sql)).rows)),
+    transaction: (fn) => db.transaction((tx) => fn(async (sql, params) => (await tx.query(sql, params)).rows)),
   };
 }
