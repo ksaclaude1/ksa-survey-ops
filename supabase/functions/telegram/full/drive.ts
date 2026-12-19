@@ -3,6 +3,7 @@
 // 되돌리기에 쓸 값(원래 부모·원래 이름)은 미리보기 때 meta로 읽어 detail.done에 둔다(bot_changes.detail은 실행 뒤엔 못 바꿔서).
 import type { Storage } from '../../upload-session/drive.ts';
 import { HttpError } from '../../upload-session/errors.ts';
+import { ROOT } from '../../upload-session/paths.ts';
 import type { ToolDef } from '../tools.ts';
 import { PartialFailure, type KindOps } from './confirm.ts';
 
@@ -15,7 +16,7 @@ const MAX_FIND = 100, MAX_IDS = 20, MAX_DEPTH = 8, MAX_TREES = 10; // ponytail: 
 
 export const DRIVE_FIND_TOOL: ToolDef = {
   name: 'drive_find',
-  description: 'Drive에서 경로(예: 조사DB/20261218)·이름 일부·날짜로 파일·폴더를 찾는다(최대 100개). 폴더면 안의 파일 수·크기. 바꾸기 전에 id를 얻는 용도',
+  description: 'Drive에서 경로(예: 조사DB/20261218)·이름 일부·날짜로 파일·폴더를 찾는다(최대 100개). 이름 검색은 단어 앞부분이 맞아야 잡힌다(Drive name contains — 글자 중간 일부는 안 잡힘). path와 name·day를 같이 주면 그 폴더 밑에서만. 폴더면 안의 파일 수·크기. 바꾸기 전에 id를 얻는 용도',
   input_schema: {
     type: 'object',
     properties: {
@@ -64,18 +65,31 @@ async function pathOf(storage: Storage, id: string, cache: Map<string, string>):
   return path;
 }
 
+// id의 조상 중에 folder가 있나(자기 자신 포함, 최대 12단)
+async function isUnder(storage: Storage, id: string, folder: string): Promise<boolean> {
+  let cur: string | undefined = id;
+  for (let i = 0; i < 12 && cur; i++) {
+    if (cur === folder) return true;
+    cur = (await storage.meta(cur))?.parents[0];
+  }
+  return false;
+}
+
 export async function driveFind(storage: Storage, input: { path?: string; name?: string; day?: string }): Promise<DriveItem[]> {
   for (const k of ['path', 'name', 'day'] as const) if (input[k] !== undefined && typeof input[k] !== 'string') throw bad(`${k}는 글자여야 합니다`);
   const path = str(input.path), name = str(input.name), day = str(input.day);
   if (!path && !name && !day) throw bad('path·name·day 중 하나는 있어야 합니다');
   const cache = new Map<string, string>();
   let ids: string[] = [];
+  // 경로는 앱 루트(KSA_조사관리)부터 — 안 적었으면 붙인다. findPath가 시스템 폴더로 옮겨 간 폴더도 알아서 찾는다.
+  const segs = path.split('/').map((s) => s.trim()).filter(Boolean);
+  const under = segs.length ? await storage.findPath(segs[0] === ROOT ? segs : [ROOT, ...segs]) : null;
   if (name || day) {
+    if (path && !under) return []; // 그 경로가 없으면 그 밑에서 찾을 것도 없다
     const hits = await storage.searchByName(name || day, MAX_FIND);
     ids = hits.filter((h) => !day || h.name.includes(day)).map((h) => h.id);
-  } else {
-    const id = await storage.findPath(path.split('/').map((s) => s.trim()).filter(Boolean));
-    if (id) ids = [id];
+  } else if (under) {
+    ids = [under];
   }
   const items: DriveItem[] = [];
   let trees = 0;
@@ -83,7 +97,7 @@ export async function driveFind(storage: Storage, input: { path?: string; name?:
     const m = await storage.meta(id);
     if (!m || m.trashed) continue;
     const p = await pathOf(storage, id, cache);
-    if ((name || day) && path && !p.startsWith(path)) continue; // path + 이름·날짜 = 그 경로 밑에서만
+    if ((name || day) && under && !(await isUnder(storage, id, under))) continue; // path + 이름·날짜 = 그 폴더 밑에서만(폴더 id로 — 시스템 옮김에 안 흔들림)
     const item: DriveItem = { id, path: p, size: m.size, folder: m.folder };
     if (m.folder && trees++ < MAX_TREES) {
       const tree = await storage.listTree(id);
@@ -114,7 +128,7 @@ async function verify(storage: Storage, steps: Step[]): Promise<void> {
   for (const s of steps) {
     const m = await storage.meta(s.id);
     if (!m) throw new HttpError(409, 'stale', `Drive에 이제 없는 항목입니다(${s.id}) — 다시 찾아 주세요`);
-    if (m.trashed !== (s.op === 'untrash') || m.parents[0] !== s.from_parent || m.name !== s.old_name) {
+    if (m.trashed !== (s.op === 'untrash') || (m.parents[0] ?? '') !== s.from_parent || m.name !== s.old_name) {
       throw new HttpError(409, 'stale', `미리보기 뒤 Drive가 바뀌었습니다(${m.name}) — 다시 찾아 주세요`);
     }
   }

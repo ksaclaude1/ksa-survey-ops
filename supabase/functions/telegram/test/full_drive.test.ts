@@ -5,6 +5,7 @@ import { makeDriveStorage, type Storage } from '../../upload-session/drive.ts';
 import { resetTokenCache } from '../../upload-session/google_token.ts';
 import { HttpError } from '../../upload-session/errors.ts';
 import { env } from '../../upload-session/test/helpers.ts';
+import { ROOT } from '../../upload-session/paths.ts';
 import { FakeDrive } from '../../upload-session/test/fake_drive.ts';
 import type { BotUser } from '../handler.ts';
 import { PartialFailure, type Change } from '../full/confirm.ts';
@@ -17,8 +18,8 @@ async function rig() {
   resetTokenCache();
   const drive = new FakeDrive();
   const storage = makeDriveStorage(env(), drive.fetch);
-  const dayA = await storage.ensurePath(['조사DB', '20261218', '김조사']);
-  const dayB = await storage.ensurePath(['조사DB', '20261219']);
+  const dayA = await storage.ensurePath([ROOT, '조사DB', '20261218', '김조사']);
+  const dayB = await storage.ensurePath([ROOT, '조사DB', '20261219']);
   drive.seedFile('f1', 'a.txt', dayA, { content: 'abc' });
   drive.seedFile('f2', 'b.txt', dayA, { content: 'defgh' });
   drive.seedFile('f3', 'c.txt', dayB, { content: 'x' });
@@ -50,6 +51,29 @@ test('drive_find: 경로·이름·날짜로 찾고 폴더면 파일 수·크기'
   assert.equal(byDay[0].files, 1);
   assert.deepEqual(await driveFind(storage, { path: '없는/경로' }), []);
   assert.ok(dayA);
+});
+
+test('drive_find: path + name·day = 그 폴더 밑에서만(시스템으로 옮겨 간 폴더도)', async () => {
+  const { drive, storage } = await rig();
+  const moved = await storage.ensurePath([ROOT, '결과', '20261218']); // SYSTEM_MOVED → 시스템/결과/20261218
+  drive.seedFile('g1', 'a.txt', moved, { content: 'zz' });
+  const a = await driveFind(storage, { path: '조사DB', name: 'a.txt' });
+  assert.deepEqual(a.map((i) => i.id), ['f1']); // 결과 밑의 a.txt(g1)는 제외
+  const b = await driveFind(storage, { path: `${ROOT}/결과`, name: 'a.txt' });
+  assert.deepEqual(b.map((i) => i.id), ['g1']);
+  const c = await driveFind(storage, { path: '조사DB/20261218', day: '김조사' });
+  assert.deepEqual(c.map((i) => i.id), [(await storage.findPath([ROOT, '조사DB', '20261218', '김조사']))!]);
+  assert.deepEqual(await driveFind(storage, { path: '없는경로', name: 'a.txt' }), []);
+});
+
+test('parentless 항목도 실행된다(409 안 남)', async () => {
+  const { drive, storage, dayA } = await rig();
+  drive.seedFile('f9', 'p.txt', dayA, { content: 'p' });
+  drive.noParents.add('f9');
+  const ops = driveKind(storage);
+  const p = await ops.preview(admin, { op: 'trash', ids: ['f9'], reason: 'r' });
+  await ops.execute(admin, asChange(p));
+  assert.equal(drive.files.get('f9')!.trashed, true);
 });
 
 test("drive_find: 따옴표 이름·입력 없음·글자 아님", async () => {
