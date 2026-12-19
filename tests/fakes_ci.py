@@ -140,6 +140,7 @@ class FakeSupa:
         # 47차 I4 settings 'alley_rule_v2' — None이면 모든 도시가 이미 새 규칙(예전 테스트는 그대로), dict면 도시 id → 첫 날
         self.alley_rule: dict[int, str] | None = None
         self.alley_rule_v3: dict[int, str] | None = None  # 51차 settings 'alley_rule_v3' — 같은 뜻(LINK_K 규칙 첫 실행)
+        self.rebuild: dict[tuple[int, str], set[str]] = {}  # 12-19 compute_rebuild — (도시, 날) → 다시 쌓을 바운더리
 
     def now(self) -> int:
         self.clock += 1
@@ -158,6 +159,17 @@ class FakeSupa:
     def compute_snapshot_day(self, p_city, p_day, p_bids=None):  # 101차 20261116000100 — 그 날 계산이 기록한 바운더리만 찍기
         self.snapshots = [*getattr(self, 'snapshots', []), (p_city, p_day)]
         self.snapshot_bids = p_bids
+        return 0
+
+    def compute_rebuild_bids(self, p_city, p_day):  # 12-19 20261219000300
+        return sorted(self.rebuild.get((p_city, p_day), ()))
+
+    def compute_rebuild_done(self, p_city, p_day, p_bids):
+        left = self.rebuild.get((p_city, p_day), set()) - set(p_bids)
+        if left:
+            self.rebuild[(p_city, p_day)] = left
+        else:
+            self.rebuild.pop((p_city, p_day), None)
         return 0
 
     def api_webhooks_for(self, p_event):  # 10차 웹훅 — 테스트 세계엔 받는 곳이 없다(tests/test_ci_webhook.py가 따로)

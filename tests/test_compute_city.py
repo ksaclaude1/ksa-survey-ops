@@ -54,10 +54,10 @@ NO_DIR = np.zeros(len(LINKS), dtype=np.int8)
 
 
 def _run(net, boundaries, rst, gps=None, counted=None, main_road_k=frozenset({3}), main_calc='rst', link_len=LEN,
-         prior=None):
+         prior=None, **kw):
     return compute_city(net, ROAD_K, LINK_K, boundaries, set(main_road_k), main_calc, {'배준호': rst},
                         {'배준호': gps or []}, counted or {}, DAY, oneway=NO_DIR, link_len=link_len,
-                        counted_prior=prior)
+                        counted_prior=prior, **kw)
 
 
 def _row(res, bid):
@@ -766,3 +766,46 @@ def test_b148_no_auto_complete_cases(net, monkeypatch):
     r = _run(net, [_band('A', 75, 175, **prev), _band('C', 0, 75, assignee='배준호', start_auto='2026-11-03')],
              _rst('C.txt.rst', l0=2, l1=0))
     assert not any(x['bid'] == 'A' for x in r.rows)  # C도 앞 날부터 하던 것 — 새로 연 게 아님
+
+
+def test_1219_empty_force_set_changes_nothing(net, tmp_path):
+    """12-19 다시 쌓기(compute_rebuild): 목록이 비었거나 그날 증거가 있는 바운더리만 들었으면 결과가 예전과 똑같다."""
+    far = BoundaryIn('Z', 'alley', [[m2deg(x, y) for x, y in [(500, 500), (500, 600), (600, 600), (600, 500), (500, 500)]]],
+                     0.0, '진행중', '2026-11-01', None, False, None)
+    cases = [
+        dict(boundaries=[_b('A', start_auto='2026-11-04', assignee='배준호'), far,
+                         _b('M', 'main', manual_done=True, manual_day=DAY, status_auto='진행중', assignee='맹수영')],
+             rst=_rst(l1=2), counted={('alley', 0): 'A'}),
+        dict(boundaries=[_b('A'), far], rst=[], counted={('alley', 0): 'A'}, prior={('alley', 0): 'rst'}),
+        dict(boundaries=[_b('M', 'main')], rst=_rst('M.txt.rst', l4=0, l7=2), gps=_gps_on(tmp_path, 4),
+             counted={('main', 4): 'M'}, main_calc='gps', prior={('main', 4): 'gps'}),
+    ]
+    for c in cases:
+        base = _run(net, **c)
+        assert _run(net, **c, force=set()) == base
+        assert _run(net, **c, force=None) == base
+    assert _run(net, **cases[0], force={'A', 'M'}) == _run(net, **cases[0])  # 그날 증거가 있으면 원래 줄 그대로
+
+
+def test_1219_forced_bid_without_rst_gets_row_from_counted_links(net):
+    """12-19: 목록에 든 바운더리는 그날 rst·GPS가 없어도 앞 날까지 센 링크로 줄을 낸다(조사DB 삭제 뒤 다시 쌓기).
+    새로 세는 링크는 없고(그날 실적 그대로), 완료 판정은 그날 증거가 있을 때만."""
+    prior = {('alley', 0): 'rst'}
+    a = _b('A', start_auto='2026-11-04', assignee='배준호')
+    assert _run(net, [a], [], counted=prior, prior=prior).rows == []  # 목록 밖 = 예전 그대로(줄 없음)
+    r = _run(net, [a], [], counted=prior, prior=prior, force={'A'})
+    assert r.rows == [{'bid': 'A', 'status': '진행중', 'done_m': 100.0, 'done_rk4_m': 0.0, 'start': '2026-11-04', 'end': None}]
+    assert r.counted == [] and r.progress_link_idx == {'A': {0}}
+    # 앞 날 센 것도 없음 = 처음부터 안 한 것
+    r = _run(net, [_b('A')], [], force={'A'})
+    assert r.rows == [{'bid': 'A', 'status': '진행예정', 'done_m': 0.0, 'done_rk4_m': 0.0, 'start': None, 'end': None}]
+    # 앞 날에 RK4 아닌 링크를 다 셌어도 그날 증거 없이 완료로 올리지 않는다
+    every = {('alley', i): 'rst' for i in (0, 1, 5)}
+    r = _run(net, [a], [], counted=every, prior=every, force={'A'})
+    assert (r.rows[0]['status'], r.rows[0]['done_m'], r.rows[0]['end']) == ('진행중', 300.0, None)
+    # 사람이 완료한(동결) 바운더리는 서버가 값을 무시하므로 줄을 안 낸다
+    assert _run(net, [_b('A', frozen=True)], [], counted=prior, prior=prior, force={'A'}).rows == []
+    # 메인 GPS 방식: 앞 날 GPS로 센 링크
+    m = _b('M', 'main', start_auto='2026-11-03')
+    r = _run(net, [m], [], counted={('main', 4): 'M'}, prior={('main', 4): 'gps'}, main_calc='gps', force={'M'})
+    assert r.rows == [{'bid': 'M', 'status': '진행중', 'done_m': 100.0, 'done_rk4_m': 0.0, 'start': '2026-11-03', 'end': None}]

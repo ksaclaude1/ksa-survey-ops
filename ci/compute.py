@@ -454,9 +454,11 @@ def _city(c: dict, day: str, targets: dict, svs: _Surveyors, run_id: int, drive,
             last_work[k['bid']] = k['first_day']
     frozen_today = {(k['kind'], k['link_idx']): k['name'] for k in targets.get('frozen_counted') or ()
                     if k['city_id'] == c['id']}
+    force = _rebuild_bids(supa, c['id'], day)
     res = compute_city(net, road_k, link_k, boundaries, set(c['main_road_k']), c['main_calc'], rst_by, gps_by,
                        counted_before, day, oneway=oneway, link_len=L, counted_prior=counted_prior, last_work=last_work,
-                       frozen_today=frozen_today, fresh_links=fresh, migrate=migrate, migrate_v3=migrate_v3, off_day=off_day)
+                       frozen_today=frozen_today, fresh_links=fresh, migrate=migrate, migrate_v3=migrate_v3, off_day=off_day,
+                       force=force)
     mark('계산')
     # 37차: 'done' 몫만 받은 사람(그날 안 올림)도 줄 — km None(주행 기록 안 씀)
     daily = [{'name': sv, 'km': res.daily_km.get(sv), **res.daily_done[sv]} for sv in sorted(res.daily_done)]
@@ -473,6 +475,11 @@ def _city(c: dict, day: str, targets: dict, svs: _Surveyors, run_id: int, drive,
         log.warning('%s: compute_record에 p_rk4 없음(DB 20261108000600 전) — RK4 총 연장 빼고 다시 기록', c['name'])
         rec = supa.rpc('compute_record', args)
         rule_warn.append('DB 20261108000600 전 — RK4 총 연장 기록 생략')
+    if force:  # 12-19 기록이 끝났으니 다 쓴 목록만 지운다 — 못 지우면 다음 계산이 또 쓴다(같은 값이라 해 없음)
+        try:
+            supa.rpc('compute_rebuild_done', {'p_city': c['id'], 'p_day': day, 'p_bids': sorted(force)})
+        except Exception as e:
+            rule_warn.append(f'다시 쌓기 목록 지우기 실패(다음 계산 때 다시): {type(e).__name__}: {e}')
     if migrate:
         try:
             supa.rpc('compute_alley_rule_mark', {'p_city': c['id'], 'p_day': day})
@@ -549,6 +556,17 @@ def _city(c: dict, day: str, targets: dict, svs: _Surveyors, run_id: int, drive,
     mark('시트')
     log.info('%s %s 단계 시간: %s', c['name'], day, ', '.join(took))
     return {'rows': rec.get('rows', 0), 'counted': rec.get('counted', 0), 'warnings': warnings}
+
+
+def _rebuild_bids(supa, city_id: int, day: str) -> set[str]:
+    """12-19 compute_rebuild: 그 도시·그날 다시 쌓을 바운더리(조사DB 삭제 묶음이 넣음). DB 20261219000300 전(함수 없음 404)이면 빈 목록,
+    다른 오류는 그대로(도시 실패 — 목록을 빼고 계산하면 되돌린 바운더리가 진행예정·0으로 남는다)."""
+    try:
+        return set(supa.rpc('compute_rebuild_bids', {'p_city': city_id, 'p_day': day}) or [])
+    except SupaError as e:
+        if ' 404 ' in str(e) and 'Could not find the function' in str(e):
+            return set()
+        raise
 
 
 def _note_run(workdir: str, run_id: int) -> None:

@@ -1205,6 +1205,43 @@ def test_compute_record_without_p_rk4_before_db_push(world, tmp_path, caplog):
     assert _run(world, tmp_path)['status'] == 'failed'  # 404가 아니면 다시 안 함
 
 
+def test_1219_rebuild_bids_forced_then_cleared_only_on_success(world, tmp_path, calls):
+    """12-19 다시 쌓기(compute_rebuild): 그 도시·그날 목록을 엔진 force로 넘기고, 도시 기록이 끝나야 그 목록만 지운다(실패면 남김)."""
+    _, supa, *_ = world
+    far = [[list(m2deg(x, y)) for x, y in [(500, 500), (500, 600), (600, 600), (600, 500), (500, 500)]]]
+    supa.cities[0]['boundaries'].append({**supa.cities[0]['boundaries'][0], 'bid': 'A시_B2', 'polygon': far})
+    supa.rebuild = {(1, DAY): {'A시_B2'}, (1, '2026-11-04'): {'A시_B2'}}
+    supa.fail_record = {1}
+    assert _run(world, tmp_path)['status'] == 'failed'
+    assert supa.rebuild[(1, DAY)] == {'A시_B2'}  # 기록 실패 → 남겨서 다시 계산할 때 쓴다
+    supa.fail_record = set()
+    calls.clear()
+    res = _run(world, tmp_path)
+    assert res['status'] == 'ok', res
+    assert next(c for c in calls if c['n'] == 2)['force'] == {'A시_B2'}
+    assert next(c for c in calls if c['n'] == 3)['force'] == set()
+    rows = {r['bid']: r for r in [x for x in supa.records if x['city'] == 1][-1]['rows']}
+    assert rows['A시_B2'] == {'bid': 'A시_B2', 'status': '진행예정', 'done_m': 0.0, 'done_rk4_m': 0.0, 'start': None, 'end': None}
+    assert 'A시_B1' in rows
+    assert supa.rebuild == {(1, '2026-11-04'): {'A시_B2'}}  # 그 도시·그날 것만 지움
+
+
+def test_1219_rebuild_rpc_missing_before_db_push(world, tmp_path):
+    """DB 20261219000300 전(GitHub이 db push보다 먼저) — 목록 없음으로 보고 예전처럼 계산. 다른 오류는 도시 실패(다음 계산이 다시)."""
+    from ci.supa import SupaError
+    _, supa, *_ = world
+
+    def missing(**kw):
+        raise SupaError('supabase compute_rebuild_bids 404 Could not find the function public.compute_rebuild_bids(p_city, p_day) in the schema cache')
+    supa.compute_rebuild_bids = missing
+    assert _run(world, tmp_path)['status'] == 'ok'
+
+    def broken(**kw):
+        raise SupaError('supabase compute_rebuild_bids 400 bad_request')
+    supa.compute_rebuild_bids = broken
+    assert _run(world, tmp_path)['status'] == 'failed'
+
+
 def test_main_link_group_from_targets(world, tmp_path):
     """63차: compute_targets의 link_idx(폴리곤 없는 메인 링크 묶음)가 엔진에 그대로 — 목록 링크만 그 바운더리 것."""
     _, supa, *_ = world

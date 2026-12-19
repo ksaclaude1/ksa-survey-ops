@@ -418,7 +418,7 @@ def compute_city(net: KsaNetwork, road_k: np.ndarray, link_k: np.ndarray, bounda
                  frozen_today: dict[tuple[str, int], str | None] | None = None,
                  fresh_links: dict[str, set[int]] | None = None, migrate: bool = False,
                  migrate_v3: bool = False, last_work: dict[str, str] | None = None,
-                 off_day: Callable[[str], bool] | None = None) -> CityResult:
+                 off_day: Callable[[str], bool] | None = None, force: set[str] | None = None) -> CityResult:
     """counted_before = (종류, 링크) → bid, day가 아닌 다른 날(뒤 날짜 포함)에 센 것 전부(compute_targets.counted
     — first_day <> day) — "다시 세지 않기"에만 쓴다(지난 날을 다시 계산해도 뒤 날짜에 센 링크를 또 넣지 않게).
     counted_prior = (종류, 링크) → reason, day보다 앞 날(first_day < day)에 센 것 = 누적 완료. 판정·완료 연장·시작일은
@@ -433,7 +433,9 @@ def compute_city(net: KsaNetwork, road_k: np.ndarray, link_k: np.ndarray, bounda
     migrate_v3 = 51차 LINK_K 규칙(v3) 첫 실행(settings 'alley_rule_v3') — v2(LINK_K 4·5 제외)에 없던, 새로 얻은 rst 2 링크는
     골목·메인 모두 'migrate'(완료 연장엔 들지만 누구의 그날 실적도 아님).
     last_work = 바운더리 → 앞 날 중 그 바운더리 링크를 rst·GPS로 마지막으로 센 날(164차 — 늦은 자동 완료의 완료일).
-    off_day = 휴무일인가(관리자 [설정] 휴무 — 178차): 자동 완료일이 휴무일이면 그 앞 근무일로(시작일보다 앞으로는 안 감)."""
+    off_day = 휴무일인가(관리자 [설정] 휴무 — 178차): 자동 완료일이 휴무일이면 그 앞 근무일로(시작일보다 앞으로는 안 감).
+    force = 다시 쌓을 바운더리(12-19 compute_rebuild — 조사DB 삭제로 자동 칸을 되돌린 것): 그날 증거(rst·GPS·사람 완료)가 없어도
+    앞 날까지 센 링크로 줄을 낸다. 상태는 센 링크가 있으면 진행중·없으면 진행예정(완료 판정은 그날 증거가 있을 때만), 새로 세는 링크 없음."""
     shift = lambda d: workday_on_or_before(d, off_day)  # noqa: E731
     if main_calc not in ('rst', 'gps'):
         raise ValueError(f'메인도로 계산 방식이 이상함: {main_calc!r}')
@@ -752,6 +754,8 @@ def compute_city(net: KsaNetwork, road_k: np.ndarray, link_k: np.ndarray, bounda
         manual_today = (bool(b.manual_done) and b.manual_day == day) or bid in auto_done  # 148차: 자동 완료도 사람 완료처럼 전부
         st = status[bid]
         no_rst = st is None
+        if no_rst and not manual_today and bid in (force or ()) and not b.frozen:  # 12-19 다시 쌓기(docstring force)
+            st, no_rst = ('진행중' if link_set[bid] & done_any.get(b.kind, set()) else '진행예정'), False
         if no_rst:
             if not manual_today:
                 continue

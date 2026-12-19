@@ -108,6 +108,20 @@ test('compute_record_idempotent_same_day: 같은 p_day 두 번 → counted·dail
   assert.equal(c, 2);
 });
 
+test('12-19 compute_rebuild: 러너는 그 도시·그날 목록만 읽고 읽은 것만 지운다 · 비서(ai_writer)는 못 씀', async (t) => {
+  const { pg, cityId } = await setup(t);
+  await pg.query(`insert into boundaries (city_id, bid, polygon, length_m) values ($1, 'B2', $2::jsonb, 1)`, [cityId, POLYGON]);
+  await pg.query(`insert into compute_rebuild (city_id, day, bid) values ($1, $2, 'B1'), ($1, $2, 'B2'), ($1, $3, 'B1')`, [cityId, DAY, YESTERDAY]);
+  const bids = async (day: string) => ((await pg.query('select compute_rebuild_bids($1, $2) as v', [cityId, day])) as { v: string[] }[])[0].v;
+  assert.deepEqual(await bids(DAY), ['B1', 'B2']);
+  await pg.query(`select compute_rebuild_done($1, $2, array['B1'])`, [cityId, DAY]);
+  assert.deepEqual(await bids(DAY), ['B2']);
+  assert.deepEqual(await bids(YESTERDAY), ['B1']);
+  const [p] = await pg.query(`select has_table_privilege('ai_writer', 'public.compute_rebuild', 'insert') as w,
+                                     has_table_privilege('ai_writer', 'public.compute_rebuild', 'delete') as d`);
+  assert.deepEqual(p, { w: false, d: false });
+});
+
 test('compute_record_counted_first_day_wins: 어제 센 링크를 오늘 다시 보내도 first_day 어제', async (t) => {
   const { pg, cityId, run } = await setup(t);
   const link = { kind: 'alley', link_idx: 7, bid: 'B1', name: '조사자', reason: 'gps' };

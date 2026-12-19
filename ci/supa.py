@@ -24,7 +24,7 @@ NET_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.
 RETRY_RPCS = frozenset({
     'compute_ok_days', 'compute_late_manual_days', 'compute_city_boundaries', 'compute_day_ok', 'compute_queued_runs',
     'compute_targets', 'sheet_only_city_ids', 'sheet_write_context', 'compute_alley_rule_done', 'compute_alley_rule_v3_done',
-    'compute_holidays', 'compute_sheet_km', 'compute_run_finish', 'api_webhooks_for',
+    'compute_holidays', 'compute_sheet_km', 'compute_run_finish', 'api_webhooks_for', 'compute_rebuild_bids', 'compute_rebuild_done',
     'etc_merge_day_status', 'etc_merge_pending', 'etc_merge_abort',
     'control_info_today', 'control_info_cities', 'control_info_last', 'control_info_par', 'control_info_abort',
 })
