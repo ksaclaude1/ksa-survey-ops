@@ -464,7 +464,17 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       } catch { /* 아래에서 400 */ }
       if (!rep || typeof rep !== 'object' || !Number.isInteger(rep.fix_id)) return new Response('bad', { status: 400 });
       if (!deps.fixes) return new Response('off', { status: 404 });
-      deps.defer(deps.fixes.report(rep).catch((e) => log('bot_fix', 'report_failed', e instanceof Error ? e.name : 'unknown')));
+      // 기록은 응답 전에(못 하면 503 → 러너가 다시 보냄, 이미 받은 결과는 null이라 200). 텔레그램 보내기만 뒤에서 — 못 보내면 문제 기록 + 관리자 알림.
+      let notify: (() => Promise<void>) | null;
+      try {
+        notify = await deps.fixes.report(rep);
+      } catch (e) {
+        log('bot_fix', 'report_failed', e instanceof Error ? e.name : 'unknown');
+        return new Response('busy', { status: 503 });
+      }
+      if (notify) {
+        deps.defer(notify().catch((e) => report('코드 고치기 결과', `코드 고치기 #${rep!.fix_id} 결과를 텔레그램으로 보내지 못했습니다(GitHub PR에서 확인해 주세요).`, why(e))));
+      }
       return new Response('ok', { status: 200 });
     }
     if (!sameSecret(env.TG_SECRET ?? '', req.headers.get('X-Telegram-Bot-Api-Secret-Token'))) return new Response('secret', { status: 401 });

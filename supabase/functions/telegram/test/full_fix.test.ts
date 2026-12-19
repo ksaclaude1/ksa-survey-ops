@@ -48,6 +48,7 @@ async function rig(t: { after(fn: () => unknown): void }, over: Partial<typeof e
   const dispatches: { url: string; body: any }[] = [];
   let dispatchStatus = 204;
   let mid = 100;
+  const flags = { failReport: false, failSend: false };
   const api = async (url: string | URL | Request, init?: RequestInit) => {
     if (String(url).startsWith('https://api.github.com/')) {
       dispatches.push({ url: String(url), body: JSON.parse(String(init?.body)) });
@@ -55,6 +56,7 @@ async function rig(t: { after(fn: () => unknown): void }, over: Partial<typeof e
     }
     const method = String(url).split('/').pop()!;
     sent.push({ method, body: JSON.parse(String(init?.body)) });
+    if (flags.failSend && method === 'sendMessage') return Response.json({ ok: false }, { status: 400 }); // 400 = 다시 시도 없이 실패
     return Response.json({ ok: true, result: { message_id: method === 'sendMessage' ? ++mid : 0 } });
   };
   const pg = await makePg(api as never);
@@ -62,13 +64,14 @@ async function rig(t: { after(fn: () => unknown): void }, over: Partial<typeof e
   await pg.query(`insert into users (name, pin_entry, is_admin) values ('배준호', 'x', true), ('조사자', 'y', false)`);
   await pg.query(`insert into bot_users (name, tg_id, enabled, can_command) values ('배준호', '${ADMIN}', true, true), ('조사자', '${SURV}', true, true)`);
   await pg.query(`insert into bot_full_control (tg_id, name) values ('${ADMIN}', '배준호') on conflict do nothing`);
-  const db = makeDb(env as never, pg.fetch, () => {});
+  const pf: typeof pg.fetch = async (url, init) => (flags.failReport && String(url).includes('/rpc/bot_fix_report') ? new Response('{"message":"boom"}', { status: 503 }) : pg.fetch(url, init));
+  const db = makeDb(env as never, pf, () => {});
   const g = fakeGh();
   const e = { ...env, ...over };
-  const fixes = makeFixes({ db, gh: g.gh, env: e, fetchFn: pg.fetch, log: () => {} });
-  const full = makeFull(db, { code_fix: { def: CODE_FIX_TOOL, change: fixKind({ db, env: e as never, fetchFn: pg.fetch }) } }, () => {});
+  const fixes = makeFixes({ db, gh: g.gh, env: e, fetchFn: pf, log: () => {} });
+  const full = makeFull(db, { code_fix: { def: CODE_FIX_TOOL, change: fixKind({ db, env: e as never, fetchFn: pf }) } }, () => {});
   const jobs: Promise<unknown>[] = [];
-  const h = makeBotHandler(e, pg.fetch, { brain: async () => ({ text: '' }), full, fixes, runCommand: async () => '', defer: (p) => void jobs.push(p), log: () => {} });
+  const h = makeBotHandler(e, pf, { brain: async () => ({ text: '' }), full, fixes, runCommand: async () => '', defer: (p) => void jobs.push(p), log: () => {} });
   let n = 0;
   const post = async (headers: Record<string, string>, body: unknown) => {
     const res = await h(new Request('https://x.test/t', { method: 'POST', headers, body: JSON.stringify(body) }));
@@ -86,7 +89,7 @@ async function rig(t: { after(fn: () => unknown): void }, over: Partial<typeof e
   const keys = (m: Sent) => (m.body.reply_markup.inline_keyboard as { text: string; callback_data: string }[][]).flat().map((k) => k.text);
   const edits = () => sent.filter((x) => x.method === 'editMessageText');
   const answers = () => sent.filter((x) => x.method === 'answerCallbackQuery').map((x) => x.body.text as string);
-  return { pg, db, g, sent, dispatches, setDispatch: (c: number) => { dispatchStatus = c; }, full, fixes, post, click, queue, payload, report, fix, lastButtons, keys, edits, answers };
+  return { flags, pg, db, g, sent, dispatches, setDispatch: (c: number) => { dispatchStatus = c; }, full, fixes, post, click, queue, payload, report, fix, lastButtons, keys, edits, answers };
 }
 
 test('code_fix 실행 → bot_fixes queued + repository_dispatch ai_fix 1번(fix_id·problem)', async (t) => {
@@ -130,6 +133,38 @@ test('ksa_fix: 비밀값 틀리면 401, TG_SECRET만으로는 안 됨', async (t
   const r2 = await rig(t, { KSA_FIX_SECRET: '' });
   assert.equal(await r2.report(r2.payload(1), ''), 401);
   assert.equal(await r2.report(r2.payload(1), 'x'), 401);
+});
+
+test('결과 기록 RPC가 실패하면 503(러너가 다시 보냄)·행은 queued, 다시 보내면 한 번만 처리', async (t) => {
+  const r = await rig(t);
+  const id = await r.queue();
+  r.flags.failReport = true;
+  assert.equal(await r.report(r.payload(id)), 503);
+  assert.equal((await r.fix(id)).status, 'queued');
+  assert.equal(r.sent.filter((x) => x.method === 'sendMessage').length, 0);
+  r.flags.failReport = false;
+  assert.equal(await r.report(r.payload(id)), 200);
+  assert.equal((await r.fix(id)).status, 'reported');
+  assert.equal(r.sent.filter((x) => x.method === 'sendMessage').length, 1);
+  assert.equal(await r.report(r.payload(id)), 200, '이미 받은 결과를 다시 보내면 200');
+  assert.equal(r.sent.filter((x) => x.method === 'sendMessage').length, 1, '두 번째 글 없음');
+});
+
+test('결과를 텔레그램으로 못 보내면 문제 기록(app_errors)에 남긴다 — 버튼 글·일반 글 둘 다', async (t) => {
+  const r = await rig(t);
+  const a = await r.queue();
+  r.flags.failSend = true;
+  assert.equal(await r.report(r.payload(a)), 200);
+  assert.equal((await r.fix(a)).status, 'reported');
+  assert.equal((await r.fix(a)).msg, null);
+  const rows = () => r.pg.query(`select place, message from app_errors`) as Promise<{ place: string; message: string }[]>;
+  let e = await rows();
+  assert.equal(e.length, 1);
+  assert.match(e[0].message, new RegExp(`#${a}`));
+  const b = await r.queue();
+  await r.report({ fix_id: b, status: 'no_change', summary: '문제 없음' });
+  e = await rows();
+  assert.equal(e.length, 2);
 });
 
 test('report 통과 → [합치기][버리기], 같은 결과를 또 보내도 한 번만', async (t) => {
@@ -344,13 +379,17 @@ test('retry: GitHub에 못 맡기면 새 fix는 failed, 원래는 reported로 �
   assert.equal((await r.fix(id + 1)).status, 'failed');
 });
 
-test('deployHints: 경로별 안내(cd부터 전체 명령)', () => {
-  const t = deployHints(['supabase/functions/telegram/full/fix.ts', 'supabase/functions/telegram/handler.ts']);
-  assert.deepEqual(t.slice(0, 2), ['cd "D:\\02_KSA 프로그램\\조사관리_자동화\\wt-viewer"', 'git pull --ff-only origin main']);
-  assert.equal(t.filter((l) => /deploy telegram/.test(l)).length, 1);
-  assert.ok(t.includes('npx --yes supabase functions deploy telegram --project-ref uzyghxjsqrynzbiqjsnw --no-verify-jwt --yes'));
+test('deployHints: functions 밑이 바뀌면 둘 다(공유 코드), pull 실패 시 배포 안 하는 PowerShell 5.1 문장', () => {
+  const NPX = (f: string) => `npx --yes supabase functions deploy ${f} --project-ref uzyghxjsqrynzbiqjsnw --no-verify-jwt --yes`;
+  for (const files of [['supabase/functions/telegram/full/fix.ts'], ['supabase/functions/upload-session/compute.ts']]) {
+    const t = deployHints(files);
+    assert.equal(t[0], 'cd "D:\\02_KSA 프로그램\\조사관리_자동화\\wt-viewer"');
+    assert.equal(t[1], `git pull --ff-only origin main; if ($?) { ${NPX('telegram')}; if ($?) { ${NPX('upload-session')} } }`);
+    assert.match(t[2], /git pull이 실패하면\(이 PC main에 안 올린 커밋이 있으면\) 배포하지 말고 컴퓨터에서 Claude에게 main을 맞춰 달라고 하세요/);
+    assert.ok(!t.some((l) => l.includes('&&')), 'PowerShell 5.1에는 && 가 없다');
+    assert.ok(!t.includes('git pull --ff-only origin main'), 'pull 단독 줄 없음(실패해도 다음 줄이 배포되므로)');
+  }
   const both = deployHints(['supabase/functions/upload-session/compute.ts', 'supabase/functions/telegram/tg.ts', 'web/app.js', 'uploader/x.py', 'ci/run.py']);
-  assert.ok(both.includes('npx --yes supabase functions deploy upload-session --project-ref uzyghxjsqrynzbiqjsnw --no-verify-jwt --yes'));
   assert.equal(both.filter((l) => l.startsWith('cd ')).length, 1);
   assert.ok(both.some((l) => /웹 Pages 다시 올리기 필요/.test(l)) && both.some((l) => /업로더 다시 빌드 필요/.test(l)) && both.some((l) => /다음 실행부터 적용/.test(l)));
   assert.deepEqual(deployHints(['docs/x.md']), []);

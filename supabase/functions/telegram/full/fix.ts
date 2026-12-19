@@ -15,7 +15,8 @@ import type { Gh } from './github.ts';
 export type FixReport = { fix_id: number; status: 'changed' | 'no_change' | 'error'; pr?: number; branch?: string; head_sha?: string; base_sha?: string;
   files?: string[]; tests?: { name: string; ok: boolean }[]; summary: string };
 export type Fixes = {
-  report(r: FixReport): Promise<void>; // 글 + 버튼을 요청한 1:1 방에
+  // 결과를 DB에 기록(실패하면 던짐 → 러너가 다시 보내게 503). 돌려주는 notify = 글 + 버튼을 요청한 1:1 방에 보내기(못 보내면 던짐), 이미 받은 결과면 null
+  report(r: FixReport): Promise<(() => Promise<void>) | null>;
   button(user: BotUser, tg: string, action: 'merge' | 'drop' | 'retry', id: number): Promise<string>; // 돌려주는 글 = 버튼 위 알림(toast)
 };
 
@@ -61,11 +62,14 @@ export function fixKind(deps: { db: Db; env: Env; fetchFn: FetchFn }): KindOps {
 
 /** 경로별 배포 안내 — cd부터 그대로 붙여 넣을 수 있게. 맞는 경로가 없으면 빈 배열. */
 export function deployHints(files: string[]): string[] {
-  const fns = ['telegram', 'upload-session'].filter((f) => files.some((p) => p.startsWith(`supabase/functions/${f}/`)));
   const out: string[] = [];
-  if (fns.length) {
-    out.push(`cd "${REPO_DIR}"`, 'git pull --ff-only origin main'); // 합친 main을 이 PC에 받은 뒤 배포
-    for (const f of fns) out.push(`npx --yes supabase functions deploy ${f} --project-ref ${PROJECT_REF} --no-verify-jwt --yes`);
+  // 두 함수는 코드를 나눠 쓴다(telegram이 ../upload-session을 묶고, upload-session의 bot_notify가 ../telegram/tg.ts를 가져옴) — functions 밑이 바뀌면 둘 다 배포
+  if (files.some((p) => p.startsWith('supabase/functions/'))) {
+    const deploy = (f: string) => `npx --yes supabase functions deploy ${f} --project-ref ${PROJECT_REF} --no-verify-jwt --yes`;
+    out.push(`cd "${REPO_DIR}"`,
+      // PowerShell 5.1(&& 없음): 합친 main을 받는 데 실패하면 배포하지 않는다
+      `git pull --ff-only origin main; if ($?) { ${deploy('telegram')}; if ($?) { ${deploy('upload-session')} } }`,
+      'git pull이 실패하면(이 PC main에 안 올린 커밋이 있으면) 배포하지 말고 컴퓨터에서 Claude에게 main을 맞춰 달라고 하세요');
   }
   if (files.some((p) => p.startsWith('web/'))) out.push('웹 Pages 다시 올리기 필요');
   if (files.some((p) => p.startsWith('uploader/'))) out.push('업로더 다시 빌드 필요');
@@ -203,7 +207,7 @@ export function makeFixes(deps: { db: Db; gh: Gh; env: BotEnv; fetchFn: FetchFn;
   return {
     async report(r) {
       const id = Number(r?.fix_id);
-      if (!Number.isInteger(id) || id <= 0) return void log('bot_fix', 'report_bad_id');
+      if (!Number.isInteger(id) || id <= 0) return log('bot_fix', 'report_bad_id'), null;
       let p: FixReport = { ...r, fix_id: id };
       const okChanged = p.status === 'changed' && Number.isInteger(p.pr) && p.pr! > 0 && SHA_RE.test(String(p.head_sha)) && SHA_RE.test(String(p.base_sha));
       if (p.status !== 'no_change' && p.status !== 'error' && !okChanged) {
@@ -213,16 +217,18 @@ export function makeFixes(deps: { db: Db; gh: Gh; env: BotEnv; fetchFn: FetchFn;
       const tests = Array.isArray(p.tests) ? p.tests.filter((t) => t && typeof t.name === 'string').map((t) => ({ name: t.name.slice(0, 100), ok: t.ok === true })).slice(0, 50) : [];
       const row = await db.rpc<FixRow | null>('bot_fix_report', { p_id: id, p_payload: {
         status: p.status, pr: p.pr, branch: p.branch, head_sha: p.head_sha, base_sha: p.base_sha, files, tests, summary: String(p.summary ?? '').slice(0, 2000) } });
-      if (!row) return void log('bot_fix', 'report_ignored'); // 없는 번호·이미 받은 결과
+      if (!row) return log('bot_fix', 'report_ignored'), null; // 없는 번호·이미 받은 결과(다시 보낸 것)
       const f = norm(row);
-      if (p.status !== 'changed') {
-        const why = p.status === 'no_change' ? '고칠 곳을 찾지 못했습니다' : '실패했습니다';
-        await sendText(env, fetchFn, log, Number(f.chat), `🛠 코드 고치기 #${id} — ${why}\n${(f.summary ?? '').slice(0, 1500)}`);
-        return;
-      }
-      const msg = await sendButtons(env, fetchFn, log, Number(f.chat), resultText(f), keyboard(f));
-      if (msg === null) return void log('bot_fix', 'report_send_failed');
-      await db.rpc('bot_fix_set_msg', { p_id: id, p_msg: msg });
+      return async () => {
+        if (p.status !== 'changed') {
+          const why = p.status === 'no_change' ? '고칠 곳을 찾지 못했습니다' : '실패했습니다';
+          if (!(await sendText(env, fetchFn, log, Number(f.chat), `🛠 코드 고치기 #${id} — ${why}\n${(f.summary ?? '').slice(0, 1500)}`))) throw new Error('send_failed');
+          return;
+        }
+        const msg = await sendButtons(env, fetchFn, log, Number(f.chat), resultText(f), keyboard(f));
+        if (msg === null) throw new Error('send_failed');
+        await db.rpc('bot_fix_set_msg', { p_id: id, p_msg: msg });
+      };
     },
 
     async button(user, tg, action, id) {
