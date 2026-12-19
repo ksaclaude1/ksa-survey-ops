@@ -16,13 +16,15 @@ import { pinRoster, verifyPin } from '../upload-session/auth.ts';
 import { makeLockout } from '../upload-session/lockout.ts';
 import { flushBot } from '../upload-session/bot_notify.ts';
 import { apply, load, loadPc, loadWeekly, PICK_TOOLS, view, type Cand, type PickArgs } from './picker.ts';
+import { MSG, type Full } from './full/confirm.ts';
 
 /** guest = 12-16 허가한 단톡방의 등록 안 한 사람(보기 기능만 — 명령·PC로 받기·올리기·/저장 안 됨) */
-export type BotUser = { name: string; is_admin: boolean; can_command: boolean; guest?: boolean };
+export type BotUser = { name: string; is_admin: boolean; can_command: boolean; guest?: boolean; full_control?: boolean };
 export type Turn = { role: 'user' | 'assistant'; text: string };
 export type Pending = { tool: string; args: Record<string, unknown>; summary: string };
-export type BrainOut = { text: string; files?: { name: string; bytes: Uint8Array; type: string }[]; pending?: Pending };
-export type Brain = (ctx: { user: BotUser; history: Turn[]; text: string }) => Promise<BrainOut>;
+// change = 12-19 전체 권한 미리보기(버튼 글로 보냄)
+export type BrainOut = { text: string; files?: { name: string; bytes: Uint8Array; type: string }[]; pending?: Pending; change?: { id: number; text: string } };
+export type Brain = (ctx: { user: BotUser; history: Turn[]; text: string; private: boolean; chat: number; tg: string }) => Promise<BrainOut>;
 /** chat = 요청한 방(진행·완료 알림을 그 방으로) */
 export type RunCommand = (user: BotUser, tool: string, args: Record<string, unknown>, chat?: number) => Promise<string>;
 const PICK_CMD: Record<string, string> = { iwizard: 'iwizard_request', merge: 'etc_merge_request', '병합': 'etc_merge_request', n1: 'n1_request', weekly: 'weekly_shot', '위클리': 'weekly_shot',
@@ -85,7 +87,7 @@ const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', '
 export const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'folder', 'status', '현황', ...Object.keys(PICK_CMD)]);
 /** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
 export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
-  cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date };
+  cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date; full?: Full };
 type Callback = { id: string; from: TgUser; data?: string; message?: { message_id: number; chat: { id: number; type: string }; text?: string } };
 
 const YES = new Set(['예', '네', '응', 'ㅇㅇ', 'ㅇ', 'yes', 'y', 'ok', '확인', '실행', '좋아']);
@@ -322,7 +324,7 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     await sendTyping(env, fetchFn, log, chatId); // 12-17: AI 답이 오래 걸려도 받았다는 표시
     let out: BrainOut;
     try {
-      out = await deps.brain({ user, history, text: ask });
+      out = await deps.brain({ user, history, text: ask, private: !group, chat: chatId, tg: String(from.id) });
     } catch (e) {
       // 12-17 점검: AI(Anthropic)가 바쁘거나 멈춰도 AI 없는 명령은 된다 — 그걸 알려 준다
       log('bot', 'brain_failed', e instanceof Error ? e.name : 'unknown');
@@ -330,6 +332,15 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       return void (await reply('AI가 지금 답하지 못합니다 — 잠시 뒤 다시 물어봐 주세요.\n/status /weekly /iwizard /merge /n1 /받기 /올리기 는 AI 없이 바로 됩니다.'));
     }
     let answer = out.text;
+    if (out.change) {
+      // 12-19 전체 권한: 미리보기 = 버튼 글([실행]·[취소]) — 글자 「예」로는 실행 안 됨
+      if (answer.trim()) await save(answer);
+      const c = out.change;
+      const msg = await sendButtons(env, fetchFn, log, chatId, c.text, [[{ text: '실행', callback_data: `c:go:${c.id}` }, { text: '취소', callback_data: `c:no:${c.id}` }]]);
+      if (msg === null) return void (await reply('확인 버튼 글을 보내지 못했습니다(텔레그램 오류) — 잠시 뒤 다시 말씀해 주세요.'));
+      await db.rpc('bot_change_set_msg', { p_id: c.id, p_msg: msg });
+      return;
+    }
     if (out.pending && PICK_TOOLS.has(out.pending.tool) && deps[needs(out.pending.tool)]) {
       // 12-16: iWizard·ETC 병합·N1 = 버튼으로 날짜·조사자 고르기. 모델이 이름을 말했으면 그 사람들만 체크해 둔다.
       if (answer.trim()) await save(answer);
@@ -349,6 +360,20 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
   async function button(cq: Callback): Promise<void> {
     const ans = (t?: string) => answerButton(env, fetchFn, log, cq.id, t);
     const chatId = cq.message!.chat.id, msg = cq.message!.message_id, key = `${chatId}:${cq.from.id}`;
+    // 12-19 전체 권한 미리보기 [실행]·[취소] — 누른 사람이 미리보기를 연 사람인지·권한은 SQL(bot_change_take)이 본다
+    const ch = /^c:(go|no):(\d{1,18})$/.exec(cq.data ?? '');
+    if (ch) {
+      if (!deps.full) return void (await ans('지원하지 않는 버튼입니다'));
+      const user = await whoIs(cq.from, cq.message!.chat);
+      if (!user) return void (await ans(MSG.forbidden));
+      const id = Number(ch[2]), tg = String(cq.from.id);
+      const done = ch[1] === 'go' ? await deps.full.execute(user, id, tg) : await deps.full.cancel(user, id, tg);
+      // 이미 처리했거나 권한 없음 = 원래 글(진짜 결과)을 덮지 않고 알림만
+      if (done === MSG.gone || done === MSG.forbidden) return void (await ans(done));
+      if (!(await editButtons(env, fetchFn, log, chatId, msg, done, null))) await sendText(env, fetchFn, log, chatId, done);
+      await db.rpc('bot_save', { p_chat: key, p_text: done });
+      return void (await ans());
+    }
     // 12-17 문제 알림 [확인](20261217001300) — 풀었음 표시, 버튼 없애고 누가 확인했는지
     const err = /^e:(\d{1,18})$/.exec(cq.data ?? '');
     if (err) {

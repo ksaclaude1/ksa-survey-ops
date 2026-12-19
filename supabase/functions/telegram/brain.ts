@@ -5,7 +5,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { riyadhToday } from '../upload-session/validate.ts';
 import type { FetchFn, Logger } from '../upload-session/google_token.ts';
 import type { Brain, BrainOut, Turn, BotUser } from './handler.ts';
-import { COMMAND_TOOLS, PC_GET_TOOL, PC_UPLOAD_TOOL, READ_TOOLS, WEEKLY_TOOL, errText, isCommand, pendingFor } from './tools.ts';
+import { COMMAND_TOOLS, PC_GET_TOOL, PC_UPLOAD_TOOL, READ_TOOLS, WEEKLY_TOOL, errText, isCommand, pendingFor, type ToolDef } from './tools.ts';
+import { HttpError } from '../upload-session/errors.ts';
 
 export const EXECUTOR = 'claude-sonnet-5-5';
 export const ADVISOR = 'claude-opus-5-5';
@@ -19,8 +20,15 @@ type Block = { type: string; [k: string]: unknown };
 type Msg = { role: 'user' | 'assistant'; content: string | Block[] };
 type Resp = { content: Block[]; stop_reason: string | null; container?: { id: string } | null };
 export type ReadTool = (user: BotUser, name: string, input: Record<string, unknown>) => Promise<unknown>;
+/** 12-19 전체 권한 도구(full/confirm.ts Full의 일부) — full_control 사람의 1:1에서만 모델에 준다 */
+export type BrainFull = {
+  tools: ToolDef[];
+  isChange(name: string): boolean;
+  read: ReadTool;
+  preview(user: BotUser, name: string, input: Record<string, unknown>, chat: number, tg: string): Promise<{ id: number; text: string }>;
+};
 
-function system(user: BotUser, today: string): string {
+function system(user: BotUser, today: string, fullOn: boolean): string {
   return [
     `너는 KSA 조사관리(사우디 도로 조사) 운영 비서다. 텔레그램으로 ${user.name}${user.is_admin ? '(관리자)' : ''}와 이야기한다. 오늘(리야드) ${today}.`,
     '한국어로 짧게 답한다. 글은 서식 없이 그대로 보인다 — 줄바꿈과 - 목록만 쓰고 *·#·마크다운 표는 쓰지 않는다. 단톡방이면 여러 사람이 함께 본다.',
@@ -49,7 +57,22 @@ function system(user: BotUser, today: string): string {
     'ETC 병합본·통제정보·iWizard SHP·위클리 이미지를 PC(업로더 받는 곳이나 말한 폴더)에 저장해 달라면 pc_get을 바로 부른다 — 기본은 그 사람 PC, 다른 사람 PC는 관리자만.',
     '조사DB를 올려 달라면 pc_upload를 바로 부른다 — 그 사람 본인 PC 업로더가 올린다(다른 사람 PC로는 안 된다고 안내).',
     // 12-16 사용자 「위클리 캡쳐해서 보내달라니까 이해를 못하네」: 못 하는 일은 돌려 말하지 말고 분명히
-    '너는 데이터베이스(읽기)와 위 도구만 쓸 수 있다(대시보드 숫자는 overview·dashboard로 읽을 수 있다). 위클리 말고 대시보드의 다른 화면 캡처, 구글 드라이브 파일 찾기·보내기, 사진·음성·파일 읽기, 데이터 고치기(바운더리 완료·배정·사용자 관리)는 못 한다 — 그런 요청이면 "지금은 못 합니다"라고 한 줄로 분명히 말하고 웹이나 업로더에서 하라고 안내한다.',
+    ...(fullOn ? [
+      '너는 데이터베이스 읽기와 위 도구, 그리고 바꾸기 도구(미리보기 뒤 사람이 [실행] 버튼을 눌러야 실제로 바뀐다)를 쓸 수 있다. 위클리 말고 대시보드의 다른 화면 캡처, 사진·음성·파일 읽기는 못 한다 — 못 하는 일은 지어내지 말고 "지금은 못 합니다"라고 한 줄로 분명히 말한다.',
+      // 12-19 전체 권한(스펙 6.10) — 도구 순서
+      [
+        '바꾸기 도구 사용 순서:',
+        '- 앱에 규칙이 있는 값(바운더리 상태·완료일·도시 설정·공지·사용자 관리)은 web_action으로 한다.',
+        '- 조사DB 삭제는 submission_delete로 한다(그날 그 조사자의 기록·Drive·계산을 한 번에).',
+        '- 날 DB 바꾸기(db_change)는 위 도구로 안 되는 일에만, 맨 마지막에 쓴다.',
+        '- 무엇이든 바꾸기 전에는 그 바꾸기 도구를 불러 미리보기를 만든다 — 미리보기가 뜨면 사람이 [실행]·[취소]를 누르니 「했습니다」라고 말하지 말고 짧게만 답한다. 한 번에 미리보기는 하나.',
+        '- 실행한 것을 되돌리려면 change_undo를 쓴다(되돌리기 안 되는 기록도 있다).',
+        '- DB 구조(표·칸) 변경은 code_fix로 코드 고침을 GitHub에 맡기되, 그 고침은 컴퓨터에서 합쳐야 한다고 미리 알린다.',
+        '- 오류가 나면 일시적 문제(잠시 뒤 다시)·데이터 문제·코드 문제로 나눠 말한다.',
+      ].join('\n'),
+    ] : [
+      '너는 데이터베이스(읽기)와 위 도구만 쓸 수 있다(대시보드 숫자는 overview·dashboard로 읽을 수 있다). 위클리 말고 대시보드의 다른 화면 캡처, 구글 드라이브 파일 찾기·보내기, 사진·음성·파일 읽기, 데이터 고치기(바운더리 완료·배정·사용자 관리)는 못 한다 — 그런 요청이면 "지금은 못 합니다 — 필요하면 관리자(배준호)에게 부탁해 주세요"라고 한 줄로 분명히 말한다. 없는 기능을 안내하지 않는다.',
+    ]),
     '토큰·PIN·PAR 주소·키 같은 비밀값은 절대 말하지 않는다.',
   ].join('\n');
 }
@@ -78,7 +101,7 @@ function fileIds(content: Block[]): string[] {
 
 const textOf = (content: Block[]) => content.filter((b) => b.type === 'text').map((b) => String(b.text)).join('\n').trim();
 
-export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, log: Logger, now: () => Date = () => new Date()): Brain {
+export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, log: Logger, now: () => Date = () => new Date(), full?: BrainFull): Brain {
   const client = new Anthropic({ apiKey, fetch: fetchFn as never, maxRetries: 1 });
 
   async function files(ids: string[]): Promise<NonNullable<BrainOut['files']>> {
@@ -96,13 +119,15 @@ export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, 
     return out;
   }
 
-  return async ({ user, history, text }) => {
+  return async ({ user, history, text, private: priv, chat, tg }) => {
+    const fullOn = !!full && !!user.full_control && priv; // 12-19 전체 권한 = 그 사람 + 1:1만
     const tools = [
       { type: 'advisor_20260301', name: 'advisor', model: ADVISOR, max_uses: 3 },
       { type: 'code_execution_20260120', name: 'code_execution' },
       ...READ_TOOLS,
       WEEKLY_TOOL, ...(user.guest ? [] : [PC_GET_TOOL, PC_UPLOAD_TOOL]), // 12-16 등록된 사람 누구나(단톡방 손님은 위클리만)
       ...(user.can_command ? COMMAND_TOOLS : []),
+      ...(fullOn ? full!.tools : []),
     ];
     const messages: Msg[] = toMessages(history, text);
     const made: string[] = [];
@@ -116,7 +141,7 @@ export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, 
       try {
         res = await client.beta.messages.create({
           model: EXECUTOR, max_tokens: 8000, thinking: { type: 'adaptive' }, betas: ['advisor-tool-2026-03-01'],
-          system: system(user, riyadhToday(now())), tools, messages, ...(container ? { container } : {}),
+          system: system(user, riyadhToday(now()), fullOn), tools, messages, ...(container ? { container } : {}),
         } as never, { timeout: left, signal: AbortSignal.timeout(left) }) as unknown as Resp;
       } catch (e) {
         if (Date.now() >= until - 1000) return tooLong(); // 시간 다 씀 — 조용히 죽지 않고 답한다
@@ -135,11 +160,17 @@ export function makeBrain(apiKey: string, fetchFn: FetchFn, readTool: ReadTool, 
       if (cmd) return { text: textOf(res.content), pending: pendingFor(String(cmd.name), (cmd.input ?? {}) as Record<string, unknown>), files: await files(made) };
       const results: Block[] = [];
       for (const u of uses) {
+        const name = String(u.name), input = (u.input ?? {}) as Record<string, unknown>;
         try {
-          const out = JSON.stringify(await readTool(user, String(u.name), (u.input ?? {}) as Record<string, unknown>));
+          if (fullOn && full!.isChange(name)) {
+            // 12-19: 바꾸는 도구 = 실행 안 하고 미리보기 → 성공하면 이 턴을 버튼 글로 끝낸다(한 턴에 미리보기 하나). 실패는 오류 글로 모델에게 돌려줘 고쳐 다시 부르게.
+            const change = await full!.preview(user, name, input, chat, tg);
+            return { text: textOf(res.content), change, files: await files(made) };
+          }
+          const out = JSON.stringify(await (fullOn && full!.tools.some((t) => t.name === name) ? full!.read : readTool)(user, name, input));
           results.push({ type: 'tool_result', tool_use_id: u.id, content: out.length > MAX_RESULT ? `${out.slice(0, MAX_RESULT)}…(잘림)` : out });
         } catch (e) {
-          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: errText(e) });
+          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: `${errText(e)}${e instanceof HttpError && e.detail ? ` — ${e.detail}` : ''}` });
         }
       }
       messages.push({ role: 'user', content: results });
