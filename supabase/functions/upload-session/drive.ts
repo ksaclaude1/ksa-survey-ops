@@ -68,6 +68,11 @@ export interface Storage {
   rename(fileId: string, name: string): Promise<void>;
   // 휴지통으로(files.update trashed=true) — 영구 삭제가 아니라 30일 안에 Drive에서 되살릴 수 있다(city_delete).
   trash(fileId: string): Promise<void>;
+  // 12-19 비서 Drive 바꾸기: 휴지통에서 꺼내기 · 다른 폴더로 옮기기 · 메타(없거나 앱에 안 보이면 null) · 이름에 글자가 든 것(휴지통 제외).
+  untrash(fileId: string): Promise<void>;
+  move(fileId: string, fromParent: string, toParent: string): Promise<void>;
+  meta(fileId: string): Promise<{ id: string; name: string; parents: string[]; trashed: boolean; size: number; folder: boolean } | null>;
+  searchByName(name: string, limit: number): Promise<{ id: string; name: string }[]>;
   // download_list(Task 22a)가 exe에 그대로 넘길 토큰·남은 유효시간(초)(drive.file 범위, 기존 getAccessToken 값).
   // 토큰 값 자체는 어디에도 로그하지 않는다 (S7).
   accessToken(): Promise<{ token: string; expiresIn: number }>;
@@ -480,6 +485,35 @@ export function makeDriveStorage(env: Env, fetchFn: FetchFn, log: Logger = conso
 
     async trash(fileId) {
       await api('PATCH', `${DRIVE}/files/${encodeURIComponent(fileId)}?fields=id`, JSON.stringify({ trashed: true }), JSON_HEADERS);
+    },
+
+    async untrash(fileId) {
+      await api('PATCH', `${DRIVE}/files/${encodeURIComponent(fileId)}?fields=id`, JSON.stringify({ trashed: false }), JSON_HEADERS);
+    },
+
+    async move(fileId, fromParent, toParent) {
+      await api('PATCH', `${DRIVE}/files/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(toParent)}&removeParents=${encodeURIComponent(fromParent)}&fields=id`, '{}', JSON_HEADERS);
+    },
+
+    async meta(fileId) {
+      const token = await getAccessToken(env, fetchFn, log);
+      const res = await fetchFn(`${DRIVE}/files/${encodeURIComponent(fileId)}?fields=id,name,parents,trashed,size,mimeType`, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+      const text = await res.text().catch(() => '');
+      if (!res.ok) {
+        const reason = errorReason(text);
+        if (res.status === 404 || (res.status === 403 && reason === 'appNotAuthorizedToFile')) return null; // visible()와 같게
+        log('drive', res.status, reason);
+        const busy = res.status === 429 || res.status >= 500;
+        throw new HttpError(busy ? 503 : 500, busy ? 'upstream_busy' : 'internal');
+      }
+      const f = JSON.parse(text) as { id: string; name: string; parents?: string[]; trashed?: boolean; size?: string; mimeType?: string };
+      return { id: f.id, name: f.name, parents: f.parents ?? [], trashed: !!f.trashed, size: Number(f.size ?? 0), folder: f.mimeType === FOLDER_MIME };
+    },
+
+    async searchByName(name, limit) {
+      const q = `name contains '${escapeQ(name)}' and trashed=false`;
+      const res = await api('GET', `${DRIVE}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=${Math.max(1, Math.min(limit, 1000))}`);
+      return ((await res.json()) as { files: { id: string; name: string }[] }).files.map(({ id, name }) => ({ id, name }));
     },
 
     async getText(fileId) {

@@ -4,6 +4,7 @@ import { edgeDefer } from '../upload-session/webhook.ts';
 import { makeDb } from '../upload-session/db.ts';
 import { makeFull } from './full/confirm.ts';
 import { DB_CHANGE_TOOL, dbKind } from './full/db_change.ts';
+import { DRIVE_CHANGE_TOOL, DRIVE_FIND_TOOL, driveFind, driveKind } from './full/drive.ts';
 import { WEB_ACTION_TOOL, webKind } from './full/web_action.ts';
 import { makeBrain } from './brain.ts';
 import { makeBotHandler } from './handler.ts';
@@ -18,9 +19,12 @@ const begin: Begin = (fn) => sql.begin((tx) => fn((q, params) => tx.unsafe(q, pa
 const tools = makeTools(env, fetch, console.error, begin);
 // 12-19 전체 권한: 종류별 도구는 여기에 등록한다(change_undo는 늘 있음)
 const fullDb = makeDb(env as never, fetch, console.error);
+const driveStorage = tools.ctxFor('').storage; // Drive 도구는 같은 저장소 하나를 쓴다
 const full = makeFull(fullDb, {
   db_change: { def: DB_CHANGE_TOOL, change: dbKind(begin, fullDb) },
   web_action: { def: WEB_ACTION_TOOL, change: webKind(tools.ctxFor) },
+  drive_find: { def: DRIVE_FIND_TOOL, read: (_user, input) => driveFind(driveStorage, input) },
+  drive_change: { def: DRIVE_CHANGE_TOOL, change: driveKind(driveStorage) },
 }, console.error);
 const brain = makeBrain(env.ANTHROPIC_API_KEY ?? '', fetch, tools.readTool, console.error, undefined,
   { tools: full.tools(), isChange: full.isChange, read: full.read, preview: full.preview });

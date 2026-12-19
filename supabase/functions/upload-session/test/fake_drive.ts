@@ -126,7 +126,13 @@ export class FakeDrive {
 
     const fileMatch = parsed.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/);
     if (fileMatch && method === 'DELETE') return this.remove(decodeURIComponent(fileMatch[1]));
-    if (fileMatch && method === 'PATCH') return this.patchMetadata(decodeURIComponent(fileMatch[1]), bodyText);
+    if (fileMatch && method === 'PATCH') return this.patchMetadata(decodeURIComponent(fileMatch[1]), bodyText, parsed.searchParams);
+    if (fileMatch && method === 'GET' && parsed.searchParams.get('fields')?.startsWith('id,name,parents')) {
+      // 12-19 meta(): 휴지통 것도 돌려준다(실제 Drive처럼). 없는 id = 404.
+      const f = this.files.get(decodeURIComponent(fileMatch[1]));
+      if (!f) return json(404, { error: { message: 'not found' } });
+      return json(200, { id: f.id, name: f.name, parents: this.noParents.has(f.id) ? undefined : [f.parent], trashed: f.trashed, size: f.size, mimeType: f.mimeType });
+    }
     if (fileMatch && method === 'GET' && parsed.searchParams.get('alt') === 'media') {
       return this.getMedia(decodeURIComponent(fileMatch[1]), new Headers(init?.headers).get('Range'));
     }
@@ -191,6 +197,8 @@ export class FakeDrive {
     let matches = this.visible();
     if (parents.length) matches = matches.filter((f) => parents.includes(f.parent));
     if (name !== undefined) matches = matches.filter((f) => f.name === name);
+    const contains = unescapeQ(q.match(/name contains '((?:[^'\\]|\\.)*)'/)?.[1]); // 12-19 searchByName
+    if (contains !== undefined) matches = matches.filter((f) => f.name.includes(contains));
     if (folderOnly) matches = matches.filter((f) => f.mimeType === FOLDER_MIME);
     if (nonFolderOnly) matches = matches.filter((f) => f.mimeType !== FOLDER_MIME);
     if (params.get('orderBy') === 'createdTime') {
@@ -239,7 +247,7 @@ export class FakeDrive {
   }
 
   // 실제 Drive처럼 appProperties는 키 단위로 합친다. name·trashed는 있으면 그 값으로(files.update).
-  private patchMetadata(id: string, bodyText: string): Response {
+  private patchMetadata(id: string, bodyText: string, params?: URLSearchParams): Response {
     const f = this.files.get(id);
     if (!f) return json(404, { error: { message: 'not found' } });
     const { appProperties, name, trashed } = JSON.parse(bodyText) as {
@@ -251,6 +259,11 @@ export class FakeDrive {
       return json(500, { error: { message: 'backendError' } });
     }
     if (appProperties) f.appProperties = { ...f.appProperties, ...appProperties };
+    const add = params?.get('addParents'); // 12-19 move(): 부모는 하나만 모델링 — removeParents가 지금 부모와 맞아야 옮긴다
+    if (add) {
+      if (params?.get('removeParents') !== f.parent) return json(400, { error: { message: 'badParents' } });
+      f.parent = add;
+    }
     if (name !== undefined) f.name = name;
     if (trashed !== undefined) f.trashed = trashed;
     return json(200, { id });
