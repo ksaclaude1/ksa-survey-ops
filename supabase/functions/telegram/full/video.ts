@@ -39,7 +39,13 @@ function args(x: Record<string, unknown>): { day: string; label: string } {
   return { day, label };
 }
 
-const planOf = (d: Deps, day: string, label: string) => d.db.rpc<Plan>('bot_video_plan', { p_day: day, p_label: label });
+// 되돌리기 SQL: conflict = 새로 올라온 같은 이름, stale = 그날 ETC 병합 중
+const restoreErr = (e: unknown): never => {
+  if (e instanceof HttpError && e.status === 409) throw new HttpError(409, e.code === 'stale' ? 'etc_merging' : 'video_exists', e.detail);
+  throw e;
+};
+
+const planOf =(d: Deps, day: string, label: string) => d.db.rpc<Plan>('bot_video_plan', { p_day: day, p_label: label });
 
 /** 그날(dday = YYYYMMDD) 그 label의 Drive 두 곳 — 영상조사DB 폴더(파일 수·크기)·ETC 복사본. 휴지통 것은 찾기에 안 나온다. */
 export async function videoDriveItems(storage: Storage, dday: string, label: string): Promise<DriveItem[]> {
@@ -67,14 +73,14 @@ async function remerge(d: Deps, day: string, label: string): Promise<string> {
 async function remove(d: Deps, user: { name: string }, change: Change): Promise<string> {
   const { day, label } = args(change.detail);
   const items = itemsOf(change.detail.drive);
-  const want =change.preview as { row?: boolean };
+  const want = change.preview as { row?: boolean };
   const plan = await planOf(d, day, label);
   if (plan.etc === '병합 중') throw new HttpError(409, 'etc_merging');
   if (!!plan.row !== !!want.row) throw new HttpError(409, 'stale', '그새 바뀌었습니다 — 다시 말씀해 주세요');
-  for (const it of items) {
-    const m = await d.storage.meta(it.id);
-    if (!m || m.trashed) throw new HttpError(409, 'stale', `미리보기 뒤 Drive가 바뀌었습니다(${it.path}) — 다시 말씀해 주세요`);
-  }
+  // 미리보기 뒤 Drive가 바뀌었나 — 지금 찾은 것과 미리보기의 목록(id·파일 수·크기)이 같아야 한다(새로 올라온 것·덮어쓴 것도 잡음)
+  const sig = (xs: DriveItem[]) => xs.map((i) => `${i.id}:${i.files ?? 0}:${i.size}`).sort().join('|');
+  const now = await videoDriveItems(d.storage, day.replaceAll('-', ''), label);
+  if (sig(now) !== sig(items)) throw new HttpError(409, 'stale', '미리보기 뒤 Drive가 바뀌었습니다 — 다시 말씀해 주세요');
   const done: string[] = [];
   try {
     for (const it of items) {
@@ -135,7 +141,7 @@ async function restore(d: Deps, user: { name: string }, change: Change): Promise
   }
   let out: { rows?: number; etc_done?: boolean } = {};
   try {
-    out = await d.db.rpc<typeof out>('bot_video_restore', { p_change: Number(change.detail.target), p_actor: user.name }).catch(as409('video_exists'));
+    out = await d.db.rpc<typeof out>('bot_video_restore', { p_change: Number(change.detail.target), p_actor: user.name }).catch(restoreErr);
   } catch (e) {
     // 줄이 없었던 삭제(Drive만 지움)는 DB에 되돌릴 것이 없다
     if (definite(e) || !change.detail.had_row) {

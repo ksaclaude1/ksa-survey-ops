@@ -97,6 +97,10 @@ test('12-20 미리보기가 있으면 비서 글은 안 나가고 버튼 글만 
   assert.equal(texts.length, 1, '보낸 글은 버튼 글 하나');
   assert.ok(!texts.some((x) => /했습니다/.test(x)), texts.join('|'));
   assert.match(texts[0], /users 1행 수정/);
+  // 대화 기록에는 코드가 만든 미리보기(아직 실행 안 됨 표시)가 있고 모델 글은 없다
+  const saved = ((await r.pg.query(`select text from bot_messages order by id`)) as { text: string }[]).map((x) => x.text);
+  assert.ok(saved.some((x) => x.startsWith('[미리보기 — 아직 실행 안 됨, [실행]을 눌러야 바뀜]') && /users 1행 수정/.test(x)), saved.join('|'));
+  assert.ok(!saved.some((x) => /했습니다/.test(x)), saved.join('|'));
   assert.ok(r.buttons().body.reply_markup.inline_keyboard[0].length === 2);
   assert.equal(r.s.calls.exec, 0);
 });

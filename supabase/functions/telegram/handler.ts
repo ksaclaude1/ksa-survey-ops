@@ -340,6 +340,8 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       const msg = await sendButtons(env, fetchFn, log, chatId, c.text, [[{ text: '실행', callback_data: `c:go:${c.id}` }, { text: '취소', callback_data: `c:no:${c.id}` }]]);
       if (msg === null) return void (await reply('확인 버튼 글을 보내지 못했습니다(텔레그램 오류) — 잠시 뒤 다시 말씀해 주세요.'));
       await db.rpc('bot_change_set_msg', { p_id: c.id, p_msg: msg });
+      // 다음 턴의 모델이 미리보기가 떠 있음을 알게 대화 기록에 남긴다(코드가 만든 글, 아직 실행 안 됨 표시)
+      await db.rpc('bot_save', { p_chat: key, p_text: `[미리보기 — 아직 실행 안 됨, [실행]을 눌러야 바뀜] ${c.text}` }).catch(() => {});
       return;
     }
     if (out.pending && PICK_TOOLS.has(out.pending.tool) && deps[needs(out.pending.tool)]) {

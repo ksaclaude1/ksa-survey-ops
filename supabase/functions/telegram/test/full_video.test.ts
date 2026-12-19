@@ -263,7 +263,42 @@ test('되돌리기 실행 때 Drive 폴더가 새로 생겨 있으면 거절(미
   await w.storage.putSmall(await w.storage.ensurePath(videoDbDir(ymd(D), w.who)), 'new.txt', 'n');
   const out = await w.full().execute(admin, u.id, TG);
   assert.match(out, /^실패: 같은 날 같은 이름 영상조사DB가 새로 올라와 있습니다/);
-  assert.deepEqual(trashed(w).slice(0, 1).length, 1);
+  assert.equal(trashed(w).filter(Boolean).length, 2, '원래 두 곳은 그대로 휴지통(untrash 전에 거절)');
+  assert.equal(trashed(w).length, 3);
+  assert.equal(await rows(w), 0);
+});
+
+test('실행 때 Drive 재확인: 미리보기 뒤 폴더 내용이 바뀌거나 새 ETC가 생기면 stale, 아무것도 안 바뀜', async (t) => {
+  const w = await rig(t);
+  const p = await preview(w);
+  await w.storage.putSmall(await w.storage.ensurePath(videoDbDir(ymd(D), w.who)), 'late.txt', 'late'); // 업로드가 끝나는 중
+  const out = await w.full().execute(admin, p.id, TG);
+  assert.match(out, /^실패: .*Drive가 바뀌었습니다.*바뀐 것 없음/);
+  assert.equal(await rows(w), 1);
+  assert.deepEqual(trashed(w), [false, false]);
+
+  const w2 = await rig(t);
+  const p2 = await preview(w2);
+  const etcFile = [...w2.drive.files.values()].find((f) => f.name === videoEtcName(ymd(D), w2.who))!;
+  etcFile.trashed = true; // 미리보기 뒤 사라진 항목도 잡는다
+  const out2 = await w2.full().execute(admin, p2.id, TG);
+  assert.match(out2, /^실패: .*Drive가 바뀌었습니다/);
+  assert.equal(await rows(w2), 1);
+});
+
+test("되돌리기: '병합 중'이면 미리보기 거절, SQL 시점에 '병합 중'이 되면 etc_merging 글(Drive 다시 휴지통)", async (t) => {
+  const w = await rig(t);
+  const p = await preview(w);
+  await w.full().execute(admin, p.id, TG);
+  await w.setEtc('병합 중');
+  await assert.rejects(w.full().preview(admin, 'change_undo', { change_id: p.id }, 1001, TG), (e: unknown) => e instanceof HttpError && e.code === 'etc_merging');
+  await w.setEtc('완료');
+  const u = await w.full().preview(admin, 'change_undo', { change_id: p.id }, 1001, TG);
+  const racing = { ...w.storage, untrash: async (id: string) => { await w.storage.untrash(id); await w.setEtc('병합 중'); } } as Storage;
+  const out = await w.full(racing).execute(admin, u.id, TG);
+  assert.match(out, /^실패: ETC 병합 중입니다 — 끝난 뒤 다시 해 주세요/);
+  assert.ok(!/그새 데이터가 바뀌었습니다/.test(out), out);
+  assert.deepEqual(trashed(w), [true, true]);
   assert.equal(await rows(w), 0);
 });
 
