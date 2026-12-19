@@ -50,7 +50,7 @@ const BEARER_RE = /^Bearer (\S+)$/;
 const CONTENT_LENGTH_RE = /^\d+$/;
 // 10차 [외부 API] 관리 액션은 app.ts와 따로 둔다(다른 브랜치가 app.ts를 고친다 — 충돌 줄이기).
 // 16차 바운더리 편집도 따로(같은 이유). 30차 ETC 병합도. 34차 통제정보도. 37차 현장 조사자도.
-const ACTION_TABLE = { ...APP_ACTIONS, ...API_ADMIN_ACTIONS, ...BOUNDARY_EDIT_ACTIONS, ...ETC_MERGE_ACTIONS, ...CONTROL_INFO_ACTIONS, ...FIELD_ACTIONS, ...SURVEY_DB_ACTIONS, ...USER_ADMIN_ACTIONS, ...VIDEO_DB_ACTIONS, ...N1_ACTIONS };
+export const ACTION_TABLE = { ...APP_ACTIONS, ...API_ADMIN_ACTIONS, ...BOUNDARY_EDIT_ACTIONS, ...ETC_MERGE_ACTIONS, ...CONTROL_INFO_ACTIONS, ...FIELD_ACTIONS, ...SURVEY_DB_ACTIONS, ...USER_ADMIN_ACTIONS, ...VIDEO_DB_ACTIONS, ...N1_ACTIONS };
 const ACTIONS = ['names', 'login', 'whoami', 'sessions', 'complete', 'day_state', 'day_unskip', 'my_day_result', ...Object.keys(ACTION_TABLE)];
 // asset_chunk의 값은 본문이 아니라 헤더로 온다(본문 = 조각 바이트) — 브라우저 preflight에 허용해 둬야 한다.
 const ALLOW_HEADERS = 'Authorization, Content-Type, X-Action, X-Upload-Url, X-Chunk-Start, X-Total-Size';
