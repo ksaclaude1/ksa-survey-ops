@@ -3,9 +3,11 @@
 declare module 'node:test' {
   export type TestContext = { after(fn: () => unknown): void };
   export default function test(name: string, fn: (t: TestContext) => void | Promise<void>): void;
+  export default function test(name: string, options: { skip?: boolean | string }, fn: (t: TestContext) => void | Promise<void>): void;
 }
 
 declare module 'node:fs' {
+  export function existsSync(path: URL | string): boolean;
   export function readdirSync(path: URL | string): string[];
   export function readFileSync(path: URL | string, encoding: 'utf8'): string;
 }

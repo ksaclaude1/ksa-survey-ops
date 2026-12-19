@@ -42,6 +42,7 @@ export const MSG = {
   cancelled: '취소했습니다.',
 };
 const MAX_PREVIEW = 3900; // 텔레그램 글 4096자 안
+const MAX_SUMMARY = 300; // 12-19 최종 리뷰 M4: 요약(모델이 준 이유가 들어감)이 길어도 끝줄 「되돌리기」가 잘리지 않게
 
 export const CHANGE_UNDO_TOOL: ToolDef = {
   name: 'change_undo',
@@ -51,7 +52,7 @@ export const CHANGE_UNDO_TOOL: ToolDef = {
 
 /** 확인 글 = 요약 + 본문 + 끝줄 「되돌리기: 됨/안 됨」. 3900자 안 — 넘으면 줄 단위로 앞부분만 보이고 「…외 N개」(개수는 그대로 알린다). */
 export function renderPreview(p: Preview): string {
-  const head = `${p.summary}\n\n`;
+  const head = `${p.summary.slice(0, MAX_SUMMARY)}\n\n`;
   const foot = `\n\n되돌리기: ${p.undoable ? '됨' : '안 됨'}`;
   const lines = p.text.split('\n');
   const budget = MAX_PREVIEW - head.length - foot.length - 20; // 「…외 N개」 자리

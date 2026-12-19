@@ -104,6 +104,13 @@ test('trash 미리보기는 아무것도 안 바꾸고, 실행은 휴지통(영�
   assert.equal(deletes(drive), 0);
 });
 
+test('12-19 최종 리뷰 M4: 모델이 준 reason은 200자까지만(요약·기록)', async () => {
+  const { storage } = await rig();
+  const p = await driveKind(storage).preview(admin, { op: 'trash', ids: ['f1'], reason: '이'.repeat(1000) });
+  assert.equal(String(p.detail.reason).length, 200);
+  assert.ok(p.summary.length < 260, String(p.summary.length));
+});
+
 test('되돌리기 = untrash·원위치·원이름', async () => {
   const { drive, storage, dayA, dayB } = await rig();
   const ops = driveKind(storage);

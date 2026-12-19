@@ -21,15 +21,20 @@ type Sent = { method: string; body: any };
 
 function fakeGh() {
   const s = {
-    pr: { number: 7, head_sha: 'aaaa111', base_sha: 'bbbb111', mergeable: true as boolean | null, state: 'open', branch: 'ai-fix/1' } as PrInfo,
+    pr: { number: 7, head_sha: 'aaaa111', base_sha: 'bbbb111', mergeable: true as boolean | null, state: 'open', branch: 'ai-fix/1', head_repo: 'O/R' } as PrInfo, // 저장소 이름은 대소문자 무관
+    filesErr: null as unknown,
     files: [TELEGRAM_FILE], main: 'bbbb111', mergeErrs: [] as unknown[],
   };
   const calls: string[] = [];
   const no = async () => { throw new Error('안 쓰는 동작'); };
   const gh: Gh = {
-    runs: no as never, runLog: no as never, rerun: no, cancel: no, dispatch: no,
+    runs: no as never, run: no as never, runLog: no as never, rerun: no, cancel: no, dispatch: no,
     pr: async (n) => { calls.push(`pr:${n}`); return { ...s.pr }; },
-    prFiles: async (n) => { calls.push(`files:${n}`); return [...s.files]; },
+    prFiles: async (n) => {
+      calls.push(`files:${n}`);
+      if (s.filesErr) throw s.filesErr;
+      return [...s.files];
+    },
     mainSha: async () => { calls.push('main'); return s.main; },
     merge: async (n, sha) => {
       calls.push(`merge:${n}:${sha}`);
@@ -82,7 +87,7 @@ async function rig(t: { after(fn: () => unknown): void }, over: Partial<typeof e
     post({ 'X-Telegram-Bot-Api-Secret-Token': 's' }, { update_id: 1, callback_query: { id: `cb${++n}`, from: { id: from }, message: { message_id: msg, chat: { id: from, type: 'private' }, text: 'x' }, data } });
   const queue = async () => ((await pg.query(`select bot_fix_create(null, '배준호', '${ADMIN}', ${ADMIN}, '제다 계산이 틀립니다', null)::int as id`)) as { id: number }[])[0].id;
   const payload = (id: number, o: Partial<FixReport> & Record<string, unknown> = {}): FixReport => ({ fix_id: id, status: 'changed', pr: 7, branch: `ai-fix/${id}`, head_sha: 'aaaa111', base_sha: 'bbbb111',
-    files: [TELEGRAM_FILE], tests: [{ name: 'telegram', ok: true }], summary: '계산 오류를 고쳤습니다', ...o });
+    files: [TELEGRAM_FILE], tests: [{ name: 'python', ok: true }, { name: 'web-edge', ok: true }], summary: '계산 오류를 고쳤습니다', ...o });
   const report = (r: unknown, secret = 'fixsecret') => post({ 'X-Ksa-Fix-Secret': secret }, { ksa_fix: r });
   const fix = async (id: number) => ((await pg.query(`select status, has_migration, msg from bot_fixes where id = ${id}`)) as { status: string; has_migration: boolean; msg: number | null }[])[0];
   const lastButtons = () => sent.filter((x) => x.method === 'sendMessage' && x.body.reply_markup?.inline_keyboard?.length).at(-1)!;
@@ -262,6 +267,7 @@ test('merge 막힘: PR 상태(머리 바뀜·충돌·닫힘·확인 중·다른 
     [{ mergeable: null }, /확인 중/, 'reported'],
     [{ state: 'closed' }, /이미 합쳐졌거나 닫힌/, 'failed'],
     [{ branch: 'main' }, /브랜치가 아닙니다/, 'reported'],
+    [{ head_repo: 'evil/r' }, /브랜치가 아닙니다/, 'reported'], // 12-19 최종 리뷰 I3: 포크의 같은 이름 브랜치(ai-fix/N)
   ] as [Partial<PrInfo>, RegExp, string][]) {
     const r = await rig(t);
     const id = await r.queue();
@@ -286,6 +292,36 @@ test('merge 막힘: prFiles에 supabase/migrations → 합치지 않음(러너 �
   assert.match(e.body.text, /컴퓨터에서 합칩니다/);
   assert.deepEqual((e.body.reply_markup.inline_keyboard as { text: string }[][]).flat().map((k) => k.text), ['버리기']);
   assert.equal((await r.fix(id)).status, 'reported');
+});
+
+test('12-19 최종 리뷰 M6: 바뀐 파일이 쪽 상한을 넘으면(too_many_files) 합치지 않고 [버리기]만', async (t) => {
+  const r = await rig(t);
+  const id = await r.queue();
+  await r.report(r.payload(id));
+  r.g.s.pr.branch = `ai-fix/${id}`;
+  r.g.s.filesErr = new HttpError(409, 'too_many_files');
+  await r.click(ADMIN, `f:merge:${id}`);
+  assert.ok(!r.g.calls.some((c) => c.startsWith('merge')));
+  const e = r.edits().at(-1)!;
+  assert.match(e.body.text, /컴퓨터에서 합칩니다/);
+  assert.deepEqual((e.body.reply_markup.inline_keyboard as { text: string }[][]).flat().map((k) => k.text), ['버리기']);
+  assert.equal((await r.fix(id)).status, 'reported');
+});
+
+test('12-19 최종 리뷰 M5: python·web-edge 둘 중 하나라도 결과가 없으면 통과로 보지 않는다(버튼·합치기)', async (t) => {
+  for (const tests of [[{ name: 'python', ok: true }], [{ name: 'web-edge', ok: true }], [{ name: 'python', ok: true }, { name: 'telegram', ok: true }]]) {
+    const r = await rig(t);
+    const id = await r.queue();
+    await r.report(r.payload(id, { tests }));
+    const b = r.lastButtons();
+    assert.deepEqual(r.keys(b), ['다시 맡기기', '버리기'], JSON.stringify(tests));
+    assert.match(b.body.text, /결과 없음/);
+    assert.ok(!/전부 통과/.test(b.body.text));
+    r.g.s.pr.branch = `ai-fix/${id}`;
+    await r.click(ADMIN, `f:merge:${id}`); // 버튼이 없어도 누르면 막힌다
+    assert.ok(!r.g.calls.some((c) => c.startsWith('merge')), JSON.stringify(tests));
+    assert.equal((await r.fix(id)).status, 'reported');
+  }
 });
 
 test('merge 503 → 상태 reported로 돌아가고 「다시 눌러 주세요」, 다시 누르면 됨', async (t) => {
@@ -352,6 +388,17 @@ test('drop: 남의 브랜치 PR이면 닫지 않는다(main 같은 브랜치는 
   await r.click(ADMIN, `f:drop:${id}`);
   assert.ok(!r.g.calls.some((c) => c.startsWith('close')));
   assert.ok(r.g.calls.every((c) => c !== 'delete:main'));
+});
+
+test('12-19 최종 리뷰 I3 drop: 포크의 같은 이름 브랜치 PR은 닫지 않는다(우리 저장소의 ai-fix/N만 지움)', async (t) => {
+  const r = await rig(t);
+  const id = await r.queue();
+  await r.report(r.payload(id));
+  Object.assign(r.g.s.pr, { branch: `ai-fix/${id}`, head_repo: 'evil/r' });
+  await r.click(ADMIN, `f:drop:${id}`);
+  assert.ok(!r.g.calls.some((c) => c.startsWith('close')));
+  assert.deepEqual(r.g.calls.filter((c) => c.startsWith('delete')), [`delete:ai-fix/${id}`]);
+  assert.equal((await r.fix(id)).status, 'dropped');
 });
 
 test('retry → 같은 problem으로 새 fix(ai_fix 1번), 원래는 dropped', async (t) => {

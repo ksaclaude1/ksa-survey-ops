@@ -15,6 +15,7 @@ import type { Env } from '../../upload-session/auth.ts';
 import type { BotUser } from '../handler.ts';
 import { makeFull } from '../full/confirm.ts';
 import { SUBMISSION_DELETE_TOOL, dayDriveItems, submissionKind } from '../full/submission.ts';
+import { errText } from '../tools.ts';
 
 const TODAY = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10); // 리야드 오늘 — SQL now()와 같은 7일 창
 const ago = (n: number) => new Date(Date.parse(TODAY) - n * 86400_000).toISOString().slice(0, 10);
@@ -256,6 +257,29 @@ test('SQL 실패 → Drive untrash · 응답만 잃었으면 성공 · 모르면
   assert.equal(w.dispatches.length, 1);
 });
 
+test('12-19 최종 리뷰 M2: 「확인 필요」 뒤 같은 요청을 다시 하면 남은 기록만 지운다(Drive는 이미 휴지통)', async (t) => {
+  const w = await rig(t);
+  w.drop.add('bot_submission_delete'); // DB에 안 닿음 → 기록은 남고 Drive는 휴지통 = 갈림
+  const out = await w.full().execute(admin, (await preview(w)).id, TG);
+  assert.match(out, /확인 필요/);
+  assert.match(out, /같은 요청을 다시 하면 남은 기록만 지웁니다/);
+  w.drop.clear();
+  const p = await preview(w);
+  assert.match(p.text, /Drive 휴지통 0개/); // 휴지통 것은 찾기에 안 나온다
+  const again = await w.full().execute(admin, p.id, TG);
+  assert.match(again, /조사DB를 지웠습니다/, again);
+  assert.equal(await subs(w), 0);
+  assert.deepEqual(await trashed(w), [true, true, true]);
+  assert.deepEqual(await rebuild(w), ['ZD_1', 'ZD_2', 'ZD_4']);
+  assert.equal(w.dispatches.length, 1);
+  assert.equal(await locks(w), 0);
+});
+
+test('12-19 최종 리뷰 M3: Drive 실패·서버 바쁨은 코드 글자 대신 한국어', () => {
+  assert.match(errText(new HttpError(502, 'drive_failed')), /Drive/);
+  assert.match(errText(new HttpError(503, 'upstream_busy', 'drive')), /잠시 뒤/);
+});
+
 test("따옴표 이름 오'길동(2) — Drive 찾기·SQL 정상", async (t) => {
   const w = await rig(t, "오'길동(2)");
   const items = await dayDriveItems(w.storage, ymd(D), w.who);
@@ -296,9 +320,11 @@ test('되돌리기: 행 다시, untrash, 계산 요청 / 같은 날 새 제출�
   await w.finishRuns();
   const u2 = await w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG);
   await w.pg.query(`insert into submissions (day, name, state) values ($1, $2, '완료')`, [D, w.who]);
-  await assert.rejects(w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG), (e: unknown) => e instanceof HttpError && e.code === 'conflict');
+  // 12-19 최종 리뷰 M3: 조사DB 글(공통 conflict 글은 iWizard 이야기라 맞지 않음) — 미리보기·실행(SQL conflict) 둘 다
+  await assert.rejects(w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG), (e: unknown) => e instanceof HttpError && e.code === 'submission_exists');
   const out2 = await w.full().execute(admin, u2.id, TG);
-  assert.match(out2, /^실패: /);
+  assert.match(out2, /^실패: 같은 날 같은 이름 제출이 새로 있습니다/);
+  assert.ok(!/iWizard/.test(out2), out2);
   assert.deepEqual(await trashed(w), [true, true, true], '되살렸던 Drive는 다시 휴지통');
   assert.equal(w.dispatches.length, 3);
 });
@@ -309,6 +335,8 @@ test('이름 바꾸기 진행 중이면 잠금으로 막힘(409)', async (t) => 
   await w.pg.query(`select app_upload_rename_begin('배준호', $1, $2, 'A')`, [D, w.who]); // 이름 바꾸기가 잠금을 잡음
   const out = await w.full().execute(admin, p.id, TG);
   assert.match(out, /^실패: .*바뀐 것 없음/);
+  assert.match(out, /이름 바꾸기·삭제/); // 12-19 최종 리뷰 M3: 조사DB 글
+  assert.ok(!/iWizard/.test(out), out);
   assert.deepEqual(await trashed(w), [false, false, false]);
   assert.equal(await subs(w), 1);
   // 거꾸로: 삭제가 잠금을 잡은 동안 이름 바꾸기도 막힘

@@ -6,10 +6,11 @@ import type { FetchFn } from '../../upload-session/google_token.ts';
 import type { ToolDef } from '../tools.ts';
 import type { FullTool } from './confirm.ts';
 
-export type RunRow = { id: number; workflow: string; status: string; conclusion: string | null; started: string; minutes: number; failed_step?: string };
-export type PrInfo = { number: number; head_sha: string; base_sha: string; mergeable: boolean | null; state: string; branch: string };
+export type RunRow = { id: number; workflow: string; event: string; status: string; conclusion: string | null; started: string; minutes: number; failed_step?: string };
+export type PrInfo = { number: number; head_sha: string; base_sha: string; mergeable: boolean | null; state: string; branch: string; head_repo: string }; // head_repo = owner/name(포크면 다름)
 export type Gh = {
   runs(q: { workflow?: string; status?: string; limit?: number }): Promise<RunRow[]>;
+  run(id: number): Promise<RunRow>; // 실행 하나(번호로) — 실패 단계는 안 찾는다
   runLog(id: number): Promise<{ job: string; step: string; lines: string[] }[]>;
   rerun(id: number, failedOnly: boolean): Promise<void>;
   cancel(id: number): Promise<void>;
@@ -24,6 +25,16 @@ export type Gh = {
 
 // workflow_dispatch가 있는 파일만(12-19 확인: 네 개 모두 있음). compute.yml·etc-merge.yml은 전용 도구(웹 요청)로만 — 여기서 못 돌린다.
 export const DISPATCH_ALLOW: readonly string[] = ['test-python.yml', 'test-web-edge.yml', 'storage-mirror.yml', 'digging.yml'];
+// 12-19 최종 리뷰 M7 다시 실행 규칙: 수동 실행 허용 목록 = 어떤 실행이든, 서버·예약이 부르는 아래 넷 = repository_dispatch·schedule로 돈 것만
+// (손 실행 workflow_dispatch는 입력값을 API로 볼 수 없다 — compute.yml recompute_city·etc-merge.yml 범위 병합일 수 있음), 그 밖(ai-fix.yml 등) = 거절.
+const RERUN_AUTO: readonly string[] = ['compute.yml', 'etc-merge.yml', 'iwizard-etc.yml', 'weekly-shot.yml'];
+const AUTO_EVENTS: readonly string[] = ['repository_dispatch', 'schedule'];
+function rerunRefusal(r: RunRow): string | null {
+  if (DISPATCH_ALLOW.includes(r.workflow)) return null;
+  if (!RERUN_AUTO.includes(r.workflow)) return `${r.workflow || '알 수 없는 워크플로'} 실행은 다시 실행할 수 없습니다(되는 것: ${[...DISPATCH_ALLOW, ...RERUN_AUTO].join(', ')})`;
+  if (!AUTO_EVENTS.includes(r.event)) return `${r.workflow} ${r.event || '?'} 실행(손 실행)은 입력값을 확인할 수 없어 다시 실행하지 않습니다 — 웹이나 전용 도구로 다시 요청하세요`;
+  return null;
+}
 
 const bad = (why: string) => new HttpError(400, 'bad_request', why);
 const WF_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -98,6 +109,13 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
     const j = await getJson(`/actions/runs/${id}/jobs?per_page=100`);
     return (j.jobs ?? []).filter((x: Json) => x.conclusion === 'failure');
   }
+  const toRow = (r: Json): RunRow => {
+    const started = String(r.run_started_at ?? r.created_at ?? '');
+    return {
+      id: Number(r.id), workflow: String(r.path ?? r.name ?? '').split('@')[0].split('/').pop() ?? '', event: String(r.event ?? ''), status: String(r.status), conclusion: r.conclusion ?? null, started,
+      minutes: Math.round((Date.parse(String(r.updated_at ?? '')) - Date.parse(started)) / 6000) / 10 || 0,
+    };
+  };
   const branchPath = (b: string) => b.split('/').map(encodeURIComponent).join('/');
   // 12-19 칸이 없으면 'undefined' 글자를 돌려주지 말고 던진다(그 글자로 합치기 조건이 맞아 보이지 않게)
   const need = (v: unknown): string => {
@@ -115,11 +133,7 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
       let lookups = 0;
       const out: RunRow[] = [];
       for (const r of (j.workflow_runs ?? []) as Json[]) {
-        const started = String(r.run_started_at ?? r.created_at ?? '');
-        const row: RunRow = {
-          id: Number(r.id), workflow: String(r.path ?? r.name ?? '').split('@')[0].split('/').pop() ?? '', status: String(r.status), conclusion: r.conclusion ?? null, started,
-          minutes: Math.round((Date.parse(String(r.updated_at ?? '')) - Date.parse(started)) / 6000) / 10 || 0,
-        };
+        const row = toRow(r);
         if (r.conclusion === 'failure' && lookups < MAX_STEP_LOOKUPS) {
           lookups++;
           try {
@@ -131,6 +145,7 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
       }
       return out;
     },
+    run: async (id) => toRow(await getJson(`/actions/runs/${id}`)),
     async runLog(id) {
       const out: { job: string; step: string; lines: string[] }[] = [];
       for (const job of (await failedJobs(id)).slice(0, MAX_LOG_JOBS)) {
@@ -153,16 +168,18 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
     },
     async pr(n) {
       const p = await getJson(`/pulls/${n}`);
-      return { number: Number(p.number), head_sha: need(p.head?.sha), base_sha: need(p.base?.sha), mergeable: p.mergeable ?? null, state: need(p.state), branch: need(p.head?.ref) };
+      return { number: Number(p.number), head_sha: need(p.head?.sha), base_sha: need(p.base?.sha), mergeable: p.mergeable ?? null, state: need(p.state), branch: need(p.head?.ref),
+        head_repo: need(p.head?.repo?.full_name) };
     },
     async prFiles(n) {
+      // 12-19 최종 리뷰 M6: 이름 바꾸기는 옛 경로도(supabase/migrations/ 밖으로 옮긴 것도 DB 구조 변경), 쪽 상한에 닿으면 나머지를 모른다 → too_many_files
       const out: string[] = [];
       for (let page = 1; page <= MAX_FILE_PAGES; page++) {
         const f = (await (await api('GET', `/pulls/${n}/files?per_page=100&page=${page}`)).json()) as Json[];
-        out.push(...f.map((x) => String(x.filename)));
-        if (f.length < 100) break;
+        for (const x of f) out.push(String(x.filename), ...(typeof x.previous_filename === 'string' ? [x.previous_filename] : []));
+        if (f.length < 100) return out;
       }
-      return out;
+      throw new HttpError(409, 'too_many_files');
     },
     async mainSha() {
       return need((await getJson('/git/ref/heads/main')).object?.sha);
@@ -196,7 +213,7 @@ function runId(input: Record<string, unknown>): number {
   if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) throw bad('run_id가 양의 정수가 아닙니다');
   return id;
 }
-const runLine = (r: RunRow) => `#${r.id} ${r.workflow} — ${r.status}${r.conclusion ? `/${r.conclusion}` : ''}, ${r.minutes}분, ${r.started}${r.failed_step ? `, 실패: ${r.failed_step}` : ''}`;
+const runLine = (r: RunRow) => `#${r.id} ${r.workflow}(${r.event || '?'}) — ${r.status}${r.conclusion ? `/${r.conclusion}` : ''}, ${r.minutes}분, ${r.started}${r.failed_step ? `, 실패: ${r.failed_step}` : ''}`;
 // 미리보기용 실행 정보: 최근 목록에서 찾는다(없으면 번호만 — 실행할 때 GitHub가 없는 번호를 거절한다)
 async function findRun(gh: Gh, id: number): Promise<RunRow | undefined> {
   return (await gh.runs({ limit: MAX_RUNS })).find((r) => r.id === id);
@@ -213,10 +230,12 @@ export function githubTools(gh: Gh): Record<string, FullTool> {
         async preview(_user, input) {
           const id = runId(input);
           const failedOnly = input.failed_only !== false;
-          const r = await findRun(gh, id);
-          if (r && r.status !== 'completed') throw bad('아직 끝나지 않은 실행은 다시 실행할 수 없습니다 — 멈추려면 gh_cancel');
+          const r = await gh.run(id); // 12-19 M7: 번호로 직접(최근 목록 밖이어도 워크플로·이벤트를 보고 정한다), 없는 번호 = not_found
+          if (r.status !== 'completed') throw bad('아직 끝나지 않은 실행은 다시 실행할 수 없습니다 — 멈추려면 gh_cancel');
+          const no = rerunRefusal(r);
+          if (no) throw bad(no);
           return { kind: 'github', summary: `GitHub 실행 #${id} 다시 실행`, detail: { run_id: id, failed_only: failedOnly }, preview: {}, undoable: false,
-            text: `${note(r, id)}\n다시 실행: ${failedOnly ? '실패한 작업만' : '전체'}` };
+            text: `${runLine(r)}\n다시 실행: ${failedOnly ? '실패한 작업만' : '전체'}` };
         },
         async execute(_user, change) {
           const id = runId(change.detail);

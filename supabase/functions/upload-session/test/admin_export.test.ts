@@ -1,7 +1,7 @@
 // 6차 A: 숨은 admin 계정(docs/deploy-b6.md의 SQL 그대로) · 지난 날 일일 완료 현황. 11차 B: [시트 업로드](FakeSheets).
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { makeHandler } from '../handler.ts';
 import { tokenFor, type Env } from '../auth.ts';
 import { resetTokenCache } from '../google_token.ts';
@@ -15,7 +15,12 @@ const E1 = await pinEntry('1111');
 const E2 = await pinEntry('2222', 'cd'.repeat(16));
 const SEED_ENV: Env = { ...env(), SURVEYOR_PINS: JSON.stringify({ 배준호: E1, 김봉근: E2 }) };
 const SHEET = '11Kv_1MlfTgpPpQ2vJRq_TsHYbaz4ZWA7Aw8Cch2p7kg'; // 마이그레이션 기본값
-const DOC_SQL = /```sql\n([\s\S]*?)```/.exec(readFileSync(new URL('../../../../docs/deploy-b6.md', import.meta.url), 'utf8'))![1];
+// 12-19 최종 리뷰 C1: docs/는 공개 저장소에 안 올린다(gitignore) — 문서 SQL로 admin을 만드는 시험은 GitHub 러너(ai-fix 시험)에선 건너뛰고
+// 이 PC에선 그대로 돈다. 파일은 시험 안에서 읽는다(모듈을 읽을 때 던지지 않게).
+const DOC = new URL('../../../../docs/deploy-b6.md', import.meta.url);
+const NO_DOC = !existsSync(DOC) && 'docs/deploy-b6.md 없음(공개 저장소)';
+const docTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: NO_DOC }, fn);
+const docSql = () => /```sql\n([\s\S]*?)```/.exec(readFileSync(DOC, 'utf8'))![1];
 const quiet = () => {};
 
 type Setup = { pg: Pg; sheets: FakeSheets; call: (body: Record<string, unknown>, token?: string) => Promise<{ status: number; body: any }> };
@@ -39,7 +44,7 @@ async function setup(t: TestContext): Promise<Setup> {
 
 // 문서의 SQL을 PIN 자리만 바꿔 그대로 돌린다 — 운영에서 사람이 돌릴 것과 같은 것.
 async function runDocSql(s: Setup, pin: string): Promise<void> {
-  for (const stmt of DOC_SQL.replaceAll('<PIN>', pin).split(/;\s*\n/).map((x) => x.trim()).filter(Boolean)) await s.pg.query(stmt);
+  for (const stmt of docSql().replaceAll('<PIN>', pin).split(/;\s*\n/).map((x) => x.trim()).filter(Boolean)) await s.pg.query(stmt);
 }
 
 async function makeAdmin(s: Setup, pin = '7531'): Promise<string> {
@@ -51,7 +56,7 @@ async function makeAdmin(s: Setup, pin = '7531'): Promise<string> {
 
 const tok = (name: string, entry: string) => tokenFor(SEED_ENV, name, entry);
 
-test('doc_sql_rejects_unedited_or_bad_pin', async (t) => {
+docTest('doc_sql_rejects_unedited_or_bad_pin', async (t) => {
   const s = await setup(t);
   for (const pin of ['<PIN>', '12ab', '1234567']) {
     await assert.rejects(runDocSql(s, pin), /PIN은 숫자 1~6자리/);
@@ -60,7 +65,7 @@ test('doc_sql_rejects_unedited_or_bad_pin', async (t) => {
   }
 });
 
-test('doc_sql_transfers_owner_and_hides_admin', async (t) => {
+docTest('doc_sql_transfers_owner_and_hides_admin', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   assert.deepEqual(await s.pg.query("select name, is_owner, is_admin, is_surveyor, hidden from users order by name"), [
@@ -86,7 +91,7 @@ test('doc_sql_transfers_owner_and_hides_admin', async (t) => {
   assert.equal((await s.call({ action: 'user_save', name: '김봉근', admin: false, is_surveyor: true, active: true, pin: '1', create: true }, admin)).status, 409);
 });
 
-test('hidden_surveyor_left_out_of_dashboard', async (t) => {
+docTest('hidden_surveyor_left_out_of_dashboard', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   await s.pg.query("update users set hidden = true where name = '김봉근'");
@@ -126,7 +131,7 @@ const riyadhTab = () => [
   ['', '', '', '', '', '', '조사완료일', '', '', '', '', '', ')'],
 ];
 
-test('sheet_upload_preview_then_overwrite_existing_tab', async (t) => {
+docTest('sheet_upload_preview_then_overwrite_existing_tab', async (t) => {
   const s = await setup(t);
   s.sheets.tabs.set(TAB, { gid: 7, values: riyadhTab() });
   const admin = await makeAdmin(s);
@@ -195,7 +200,7 @@ test('sheet_upload_preview_then_overwrite_existing_tab', async (t) => {
 
 // 173차: 다른 시트 파일(주소의 sheet_id·gid) + only='boundary' — 있는 바운더리 행의 조사자·조사관리·시작일·완료일만.
 // 연장·일일 표·새 행·비고·사람 메모는 안 건드리고, 그 탭을 도시에 저장하지도 않는다.
-test('b173_sheet_upload_other_sheet_boundary_only', async (t) => {
+docTest('b173_sheet_upload_other_sheet_boundary_only', async (t) => {
   const s = await setup(t);
   const OTHER = '1VcaRp3hvWEdsxDVd5ZChwlTFx5FSqjv1fVMPEQpjQxM';
   s.sheets.sheetId = OTHER; // 기본 시트는 없음 — 주소로 준 시트에만 닿아야 한다
@@ -224,7 +229,7 @@ test('b173_sheet_upload_other_sheet_boundary_only', async (t) => {
 
 // 리뷰 fix 1차: 비활성 조사자도 시트에 이미 열이 있으면 일일 값을 쓴다(M1), 시트가 날짜를 ISO로 보여도 같은 날이면 안 바뀜(M3),
 // 앱에서 배정 해제 → 시트의 사용자 이름은 비우고 사람 메모는 남김(I2 다듬기).
-test('sheet_upload_inactive_column_iso_dates_and_unassign', async (t) => {
+docTest('sheet_upload_inactive_column_iso_dates_and_unassign', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   const city = await seedCity(s, admin);
@@ -249,7 +254,7 @@ test('sheet_upload_inactive_column_iso_dates_and_unassign', async (t) => {
   assert.equal(up.body.boundary_rows, 1, JSON.stringify(up.body));
 });
 
-test('city_set_sheet_tab_validates_and_clears', async (t) => {
+docTest('city_set_sheet_tab_validates_and_clears', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   const city = await seedCity(s, admin);
@@ -278,7 +283,7 @@ test('a1_tab_quotes', () => {
   assert.equal(a1Tab("O'Hare 시"), "'O''Hare 시'");
 });
 
-test('daily_done_for_any_past_day', async (t) => {
+docTest('daily_done_for_any_past_day', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   const city = await seedCity(s, admin);
@@ -299,7 +304,7 @@ test('daily_done_for_any_past_day', async (t) => {
   assert.equal((await s.call({ action: 'daily_done_for', city_id: 999, day: '2026-11-01' }, kim)).status, 404);
 });
 
-test('b101_progress_as_of_uses_snapshots_and_end_dates', async (t) => {
+docTest('b101_progress_as_of_uses_snapshots_and_end_dates', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   const city = await seedCity(s, admin);
@@ -323,7 +328,7 @@ test('b101_progress_as_of_uses_snapshots_and_end_dates', async (t) => {
   assert.equal((await s.call({ action: 'progress_as_of', city_id: city, day: '2026-11-06' }, kim)).status, 400);
 });
 
-test('b101_submissions_for_past_day', async (t) => {
+docTest('b101_submissions_for_past_day', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   await seedCity(s, admin);
@@ -336,7 +341,7 @@ test('b101_submissions_for_past_day', async (t) => {
   assert.equal((await s.call({ action: 'submissions_for', day: '2026-11-06' }, kim)).status, 400);
 });
 
-test('b101_snapshot_keeps_past_value_follows_rename_and_shown_done', async (t) => {
+docTest('b101_snapshot_keeps_past_value_follows_rename_and_shown_done', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   const city = await seedCity(s, admin);
@@ -361,7 +366,7 @@ test('b101_snapshot_keeps_past_value_follows_rename_and_shown_done', async (t) =
   assert.equal((await at('2026-11-03'))['M-1'], 200);
 });
 
-test('b101_snapshot_only_recorded_bids_and_undated_done', async (t) => {
+docTest('b101_snapshot_only_recorded_bids_and_undated_done', async (t) => {
   const s = await setup(t);
   const admin = await makeAdmin(s);
   const city = await seedCity(s, admin);
@@ -382,7 +387,7 @@ test('b101_snapshot_only_recorded_bids_and_undated_done', async (t) => {
   assert.equal((await at('2026-11-01')).ZD_002, 0);
 });
 
-test('b101_manual_done_day_is_entered_end_date', async (t) => {
+docTest('b101_manual_done_day_is_entered_end_date', async (t) => {
   // 101차-2: 11-15에 완료일 11-14를 넣으면 사람 완료일 = 11-14(남은 실적이 11-14로). 미래 날짜는 넣은 날까지만.
   const s = await setup(t);
   const admin = await makeAdmin(s);
@@ -394,7 +399,7 @@ test('b101_manual_done_day_is_entered_end_date', async (t) => {
   assert.equal(await mdd(), '2026-11-05');
 });
 
-test('b102_sheet_upload_field_done_is_done', async (t) => {
+docTest('b102_sheet_upload_field_done_is_done', async (t) => {
   // 102차: 현장 조사자 바운더리가 현장 완료면 시트 조사관리 칸 = 완료(앱 상태는 진행중), 완료일 = 현장 완료일
   const s = await setup(t);
   s.sheets.tabs.set(TAB, { gid: 7, values: riyadhTab() });

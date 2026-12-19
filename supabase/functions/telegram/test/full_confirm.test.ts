@@ -201,6 +201,10 @@ test('긴 미리보기는 3900자 안', () => {
   const shown = many.split('\n').filter((l) => l.startsWith('- 행')).length;
   assert.equal(shown + Number(m![1]), 500); // 개수는 그대로
   assert.match(many, /되돌리기: 안 됨$/);
+  // 12-19 최종 리뷰 M4: 요약(모델이 준 이유가 들어감)이 아주 길어도 끝줄 「되돌리기」는 남는다
+  const longHead = renderPreview({ ...PREVIEW, summary: '이유'.repeat(5000), text: '가'.repeat(10000) });
+  assert.ok(longHead.length <= 3900, String(longHead.length));
+  assert.match(longHead, /되돌리기: 됨$/);
 });
 
 test('change_undo는 대상 kind의 undo 미리보기를 만든다', async (t) => {

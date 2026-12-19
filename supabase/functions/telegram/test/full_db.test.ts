@@ -87,11 +87,17 @@ test('ai_writer: settings·bot_users·api_keys 쓰기 거절, users.pin_entry �
     `insert into users (name, pin_entry) values ('새사람', 'y')`, `select pin_entry from users`,
   ]) await assert.rejects(asWriter(sql), /permission denied/, sql);
   await asWriter(`update notices set pinned = true where title = '가'`);
-  await asWriter(`update users set is_admin = false where name = '배준호'`); // pin_entry 말고는 칸 단위로 됨
+  // 12-19 최종 리뷰 I1: users는 읽기만 — 관리자·소유자·숨김·사용 칸은 web_action(관리자·소유자 규칙)으로만
+  await assert.rejects(asWriter(`update users set is_admin = false where name = '배준호'`), /permission denied/);
+  assert.deepEqual(await asWriter(`select name, is_admin from users`), [{ name: '배준호', is_admin: true }]);
   assert.deepEqual((await notices(pg)).map((n) => n.pinned), [true, false, false]);
-  assert.deepEqual(await pg.query(`select is_admin, pin_entry from users`), [{ is_admin: false, pin_entry: 'salt:hash' }]);
-  // db_change로도: pin_entry·settings는 없는 칸·표로 거절
+  assert.deepEqual(await pg.query(`select is_admin, pin_entry from users`), [{ is_admin: true, pin_entry: 'salt:hash' }]);
+  // db_change로도: pin_entry·settings는 없는 칸·표로 거절, users 고치기는 권한으로 거절(미리보기 단계에서)
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'users', where: `name = '배준호'`, set: { pin_entry: 'y' } }] })), isErr('bad_ops', /pin_entry/));
+  for (const set of [{ is_admin: false }, { is_owner: true }, { hidden: true }, { active: false }]) {
+    await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'users', where: `name = '배준호'`, set }] })), isErr('bad_ops', /permission denied/), JSON.stringify(set));
+  }
+  await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'insert', table: 'users', rows: [{ name: '새사람' }] }] })), isErr('bad_ops', /permission denied/));
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'settings', where: 'true' }] })), isErr('bad_ops', /settings/));
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'delete', table: 'bot_users', where: 'true' }] })), isErr('bad_ops', /bot_users/));
   await assert.rejects(previewDb(begin, parseOps({ ops: [{ op: 'update', table: 'users', where: `pin_entry = 'x'`, set: { active: false } }] })), isErr('bad_ops'));

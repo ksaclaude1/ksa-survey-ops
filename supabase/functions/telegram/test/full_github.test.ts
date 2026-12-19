@@ -23,9 +23,15 @@ function rig(route: (c: Call) => Response | Promise<Response>) {
   return { calls, gh: makeGh(ENV, fetchFn) };
 }
 const RUNS = { workflow_runs: [
-  { id: 11, path: '.github/workflows/compute.yml@refs/heads/main', status: 'completed', conclusion: 'failure', run_started_at: '2026-12-19T01:00:00Z', updated_at: '2026-12-19T01:12:30Z' },
-  { id: 12, path: '.github/workflows/digging.yml', status: 'completed', conclusion: 'success', run_started_at: '2026-12-19T02:00:00Z', updated_at: '2026-12-19T02:03:00Z' },
+  { id: 11, path: '.github/workflows/compute.yml@refs/heads/main', event: 'repository_dispatch', status: 'completed', conclusion: 'failure', run_started_at: '2026-12-19T01:00:00Z', updated_at: '2026-12-19T01:12:30Z' },
+  { id: 12, path: '.github/workflows/digging.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', run_started_at: '2026-12-19T02:00:00Z', updated_at: '2026-12-19T02:03:00Z' },
 ] };
+// 12-19 최종 리뷰 M7: 다시 실행하면 안 되는 것 — 손으로 돌린 compute.yml(recompute_city일 수 있음)·ai-fix.yml(번호로만 찾는다)
+const OTHER_RUNS = [
+  { id: 13, path: '.github/workflows/compute.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', run_started_at: '2026-12-19T03:00:00Z', updated_at: '2026-12-19T03:10:00Z' },
+  { id: 14, path: '.github/workflows/ai-fix.yml', event: 'repository_dispatch', status: 'completed', conclusion: 'failure', run_started_at: '2026-12-19T04:00:00Z', updated_at: '2026-12-19T04:10:00Z' },
+  { id: 15, path: '.github/workflows/etc-merge.yml', event: 'schedule', status: 'in_progress', conclusion: null, run_started_at: '2026-12-19T05:00:00Z', updated_at: '2026-12-19T05:01:00Z' },
+];
 const JOBS = { jobs: [
   { id: 901, name: 'build', conclusion: 'success', steps: [{ name: 'Set up', conclusion: 'success' }] },
   { id: 902, name: 'compute', conclusion: 'failure', steps: [{ name: 'Checkout', conclusion: 'success' }, { name: 'Run compute', conclusion: 'failure' }] },
@@ -35,6 +41,11 @@ const routeAll = (c: Call) => {
   if (/\/actions\/jobs\/902\/logs/.test(c.url)) return new Response(null, { status: 302, headers: { location: 'https://logs.example/blob' } });
   if (c.url === 'https://logs.example/blob') return new Response(['2026-12-19T01:00:00.1Z ok', ...Array.from({ length: 300 }, (_, i) => `2026-12-19T01:00:01Z line ${i}`), '2026-12-19T01:00:02Z Traceback (most recent call last):', '2026-12-19T01:00:02Z ValueError: boom', '2026-12-19T01:00:02Z ValueError: boom'].join('\n'));
   if (/\/actions\/runs(\?|$)/.test(c.url) || /workflows\/.*\/runs/.test(c.url)) return json(RUNS);
+  const one = /\/actions\/runs\/(\d+)$/.exec(c.url);
+  if (one && c.method === 'GET') {
+    const r = [...RUNS.workflow_runs, ...OTHER_RUNS].find((x) => x.id === Number(one[1]));
+    return r ? json(r) : json({}, 404);
+  }
   if (/\/actions\/runs\/\d+\/(rerun|rerun-failed-jobs|cancel)$/.test(c.url)) return json({}, 201);
   if (/\/dispatches$/.test(c.url)) return new Response(null, { status: 204 });
   return json({}, 404);
@@ -100,6 +111,7 @@ test('gh_rerun·gh_cancel 미리보기 = 실행 정보 글(POST 없음), 실행 
   assert.equal(p.kind, 'github');
   assert.equal(p.undoable, false);
   assert.match(p.text, /compute\.yml/);
+  assert.match(p.text, /repository_dispatch/); // 12-19 M7: 무엇이 부른 실행인지
   assert.match(p.text, /실패한 작업만/);
   assert.ok(calls.every((c) => c.method === 'GET'), '미리보기는 읽기만');
   calls.length = 0;
@@ -115,6 +127,20 @@ test('gh_rerun·gh_cancel 미리보기 = 실행 정보 글(POST 없음), 실행 
   const c = await cn.preview(admin, { run_id: 12 }).catch((e) => e);
   assert.ok(c instanceof HttpError && /이미 끝/.test(c.detail ?? ''), '끝난 실행은 멈출 수 없다');
   await assert.rejects(rr.preview(admin, { run_id: 'x' }), isErr('bad_request'));
+});
+
+test('12-19 최종 리뷰 M7 gh_rerun: 손으로 돌린 compute.yml·ai-fix.yml·끝나지 않은 실행은 거절(POST 없음), 수동 허용 목록은 손 실행도 됨', async () => {
+  const { gh, calls } = rig(routeAll);
+  const rr = githubTools(gh).gh_rerun.change!;
+  for (const [id, re] of [[13, /compute\.yml.*workflow_dispatch/], [14, /ai-fix\.yml/], [15, /끝나지 않은/]] as const) {
+    const e = await rr.preview(admin, { run_id: id }).catch((x) => x);
+    assert.ok(isErr('bad_request')(e), `${id}`);
+    assert.match(e.detail, re, `${id}`);
+  }
+  assert.equal((await rr.preview(admin, { run_id: 999 }).catch((x) => x)).code, 'not_found'); // 없는 번호는 미리보기에서
+  const ok = await rr.preview(admin, { run_id: 12 }); // digging.yml = 수동 실행 허용 목록 — 손 실행이어도 됨
+  assert.match(ok.text, /digging\.yml.*workflow_dispatch/);
+  assert.ok(calls.every((c) => c.method === 'GET'));
 });
 
 test('gh_cancel: 진행 중이면 미리보기 뒤 POST cancel 1번', async () => {
@@ -168,7 +194,7 @@ test('토큰·저장소 모양이 틀리면 요청 없이 거절', async () => {
 
 test('PR 동작: pr·prFiles(쪽 넘김)·mainSha·merge(squash+sha)·closePr·deleteBranch', async () => {
   const { gh, calls } = rig((c) => {
-    if (/\/pulls\/7$/.test(c.url) && c.method === 'GET') return json({ number: 7, state: 'open', mergeable: true, head: { sha: 'h1', ref: 'ai-fix/3' }, base: { sha: 'b1' } });
+    if (/\/pulls\/7$/.test(c.url) && c.method === 'GET') return json({ number: 7, state: 'open', mergeable: true, head: { sha: 'h1', ref: 'ai-fix/3', repo: { full_name: 'O/r' } }, base: { sha: 'b1' } });
     if (/\/pulls\/7\/files/.test(c.url)) return json(/&page=1$/.test(c.url) ? Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}` })) : [{ filename: 'supabase/migrations/x.sql' }]);
     if (/git\/ref\/heads\/main$/.test(c.url)) return json({ object: { sha: 'm1' } });
     if (/\/pulls\/7\/merge$/.test(c.url)) return json({ sha: 'merged1', merged: true });
@@ -176,7 +202,7 @@ test('PR 동작: pr·prFiles(쪽 넘김)·mainSha·merge(squash+sha)·closePr·d
     if (/git\/refs\/heads\//.test(c.url)) return new Response(null, { status: 204 });
     return json({}, 404);
   });
-  assert.deepEqual(await gh.pr(7), { number: 7, head_sha: 'h1', base_sha: 'b1', mergeable: true, state: 'open', branch: 'ai-fix/3' });
+  assert.deepEqual(await gh.pr(7), { number: 7, head_sha: 'h1', base_sha: 'b1', mergeable: true, state: 'open', branch: 'ai-fix/3', head_repo: 'O/r' });
   const files = await gh.prFiles(7);
   assert.equal(files.length, 101);
   assert.equal(files[100], 'supabase/migrations/x.sql');
@@ -195,9 +221,21 @@ test('PR 동작: pr·prFiles(쪽 넘김)·mainSha·merge(squash+sha)·closePr·d
 test('12-19 칸이 빠진 응답은 「undefined」 글자 대신 던진다(pr·mainSha·merge)', async () => {
   const e1 = await rig(() => json({ number: 7, state: 'open', head: {}, base: { sha: 'b' } })).gh.pr(7).catch((x) => x);
   assert.ok(e1 instanceof HttpError && e1.code === 'dispatch_failed' && e1.detail === 'github_bad_response');
-  assert.equal((await rig(() => json({ number: 7, state: 'open', head: { sha: 'h', ref: 'r' } })).gh.pr(7).catch((x) => x)).code, 'dispatch_failed'); // base 없음
+  assert.equal((await rig(() => json({ number: 7, state: 'open', head: { sha: 'h', ref: 'r', repo: { full_name: 'o/r' } } })).gh.pr(7).catch((x) => x)).code, 'dispatch_failed'); // base 없음
+  // 12-19 최종 리뷰 I3: head 저장소(포크인지 볼 칸)가 없으면(지워진 포크 등) 던진다
+  assert.equal((await rig(() => json({ number: 7, state: 'open', head: { sha: 'h', ref: 'r', repo: null }, base: { sha: 'b' } })).gh.pr(7).catch((x) => x)).code, 'dispatch_failed');
   assert.equal((await rig(() => json({ object: {} })).gh.mainSha().catch((x) => x)).code, 'dispatch_failed');
   assert.equal((await rig(() => json({ merged: true })).gh.merge(7, 'h').catch((x) => x)).code, 'dispatch_failed');
+});
+
+test('12-19 최종 리뷰 M6 prFiles: 이름 바꾸기의 옛 경로도 넣고, 쪽 상한(1000개)에 닿으면 too_many_files로 막는다', async () => {
+  const renamed = rig(() => json([{ filename: 'supabase/x.sql', previous_filename: 'supabase/migrations/20261219000100_a.sql' }]));
+  assert.deepEqual(await renamed.gh.prFiles(7), ['supabase/x.sql', 'supabase/migrations/20261219000100_a.sql']);
+  const full = rig(() => json(Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}` }))));
+  const e = await full.gh.prFiles(7).catch((x) => x);
+  assert.ok(e instanceof HttpError && e.code === 'too_many_files', String(e));
+  assert.equal(full.calls.length, 10);
+  assert.match(errText(e), /[가-힣]/);
 });
 
 test('12-19 merge 405(합칠 수 없음)는 409(머리 바뀜)와 다른 코드, 글도 따로', async () => {

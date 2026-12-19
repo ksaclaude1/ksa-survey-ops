@@ -10,7 +10,7 @@ import type { BotUser } from '../handler.ts';
 import { editButtons, sendButtons, sendText, type BotEnv } from '../tg.ts';
 import { errText, type ToolDef } from '../tools.ts';
 import { MSG, type Change, type KindOps } from './confirm.ts';
-import type { Gh } from './github.ts';
+import type { Gh, PrInfo } from './github.ts';
 
 export type FixReport = { fix_id: number; status: 'changed' | 'no_change' | 'error'; pr?: number; branch?: string; head_sha?: string; base_sha?: string;
   files?: string[]; tests?: { name: string; ok: boolean }[]; summary: string };
@@ -86,7 +86,10 @@ const SHA_RE = /^[0-9a-f]{7,64}$/i;
 const MAX_SHOWN = 12;
 const EXPIRED = '24시간이 지나 버튼이 만료됐습니다 — 다시 맡겨 주세요';
 const migrationNote = (id: number) => `DB 구조 변경이 들어 있어 컴퓨터에서 합칩니다 — 브랜치 ai-fix/${id}`;
-const allPassed = (f: FixRow) => !!f.tests?.length && f.tests.every((t) => t.ok);
+// 12-19 최종 리뷰 M5: 러너는 건너뛴 시험을 빼고 보낸다 — 두 시험 결과가 다 있고 전부 통과여야 통과
+const REQUIRED_TESTS = ['python', 'web-edge'];
+const missingTests = (f: FixRow) => REQUIRED_TESTS.filter((n) => !f.tests?.some((t) => t.name === n));
+const allPassed = (f: FixRow) => !missingTests(f).length && f.tests!.every((t) => t.ok);
 
 const keyDrop = (id: number) => ({ text: '버리기', callback_data: `f:drop:${id}` });
 const keyRetry = (id: number) => ({ text: '다시 맡기기', callback_data: `f:retry:${id}` });
@@ -104,8 +107,9 @@ function resultText(f: FixRow): string {
   const files = f.files ?? [];
   const tests = f.tests ?? [];
   const failed = tests.filter((t) => !t.ok);
-  const testLine = !tests.length ? '시험: 기록 없음(통과로 보지 않습니다)'
-    : failed.length ? `시험 실패 ${failed.length}/${tests.length}: ${failed.map((t) => String(t.name).slice(0, 80)).join(', ')}`
+  const missing = missingTests(f);
+  const testLine = failed.length ? `시험 실패 ${failed.length}/${tests.length}: ${failed.map((t) => String(t.name).slice(0, 80)).join(', ')}`
+    : missing.length ? `시험: ${missing.join('·')} 결과 없음(통과로 보지 않습니다)`
     : `시험: 전부 통과(${tests.length}개)`;
   const lines = [`🛠 코드 고치기 #${id} 결과`, '', (f.summary ?? '').slice(0, 1500), '', `바뀐 파일 ${files.length}개`, ...files.slice(0, MAX_SHOWN).map((p) => `- ${p.slice(0, 120)}`)];
   if (files.length > MAX_SHOWN) lines.push(`…외 ${files.length - MAX_SHOWN}개`);
@@ -119,6 +123,9 @@ export function makeFixes(deps: { db: Db; gh: Gh; env: BotEnv; fetchFn: FetchFn;
   const finish = (id: number, status: string) => db.rpc('bot_fix_finish', { p_id: id, p_status: status });
   const norm = (r: FixRow): FixRow => ({ ...r, id: Number(r.id), chat: Number(r.chat) });
   const branchOf = (f: FixRow) => `ai-fix/${Number(f.id)}`; // 브랜치 이름은 늘 이 모양 — 러너가 다른 이름을 보내도 이것만 지운다
+  // 12-19 최종 리뷰 I3: 이 고치기의 PR = 우리 저장소(포크 아님)의 ai-fix/N. 저장소 이름은 대소문자 무관
+  const repo = (env.GITHUB_REPO ?? '').trim().toLowerCase();
+  const ours = (f: FixRow, p: PrInfo) => p.branch === branchOf(f) && !!repo && p.head_repo.toLowerCase() === repo;
 
   async function show(f: FixRow, text: string, kb: Kb | null): Promise<void> {
     const chat = Number(f.chat);
@@ -141,7 +148,7 @@ export function makeFixes(deps: { db: Db; gh: Gh; env: BotEnv; fetchFn: FetchFn;
     if (f.pr) {
       await step(async () => {
         const p = await gh.pr(f.pr!);
-        if (p.branch === branchOf(f) && p.state === 'open') await gh.closePr(f.pr!); // 이 고치기의 PR만 닫는다
+        if (ours(f, p) && p.state === 'open') await gh.closePr(f.pr!); // 이 고치기의 PR만 닫는다
       });
     }
     await step(() => gh.deleteBranch(branchOf(f)));
@@ -155,7 +162,7 @@ export function makeFixes(deps: { db: Db; gh: Gh; env: BotEnv; fetchFn: FetchFn;
     if (f.has_migration) return back(f, migrationNote(id), [[keyDrop(id)]]);
     if (!allPassed(f)) return back(f, '시험이 통과하지 않았습니다 — 합치지 않았습니다', retryKb);
     const p = await gh.pr(n);
-    if (p.branch !== branchOf(f)) return back(f, '이 PR은 이 고치기의 브랜치가 아닙니다 — 합치지 않았습니다', [[keyDrop(id)]]);
+    if (!ours(f, p)) return back(f, '이 PR은 이 고치기의 브랜치가 아닙니다(다른 브랜치이거나 다른 저장소) — 합치지 않았습니다', [[keyDrop(id)]]);
     if (p.state !== 'open') {
       await finish(id, 'failed');
       const t = '이미 합쳐졌거나 닫힌 PR입니다 — GitHub에서 확인해 주세요';
@@ -246,6 +253,8 @@ export function makeFixes(deps: { db: Db; gh: Gh; env: BotEnv; fetchFn: FetchFn;
         const code = e instanceof HttpError ? e.code : '';
         if (action === 'merge' && code === 'not_mergeable') return back(f, 'GitHub가 합칠 수 없다고 합니다(충돌이거나 브랜치 보호 규칙) — [다시 맡기기]', [[keyRetry(id), keyDrop(id)]]).catch(() => errText(e));
         if (action === 'merge' && code === 'stale') return back(f, 'PR 내용이 그새 바뀌었습니다 — [다시 맡기기]', [[keyRetry(id), keyDrop(id)]]).catch(() => errText(e));
+        // 12-19 최종 리뷰 M6: 파일 목록을 끝까지 못 봄 = DB 구조 변경이 없다고 할 수 없다 → 컴퓨터에서
+        if (action === 'merge' && code === 'too_many_files') return back(f, `바뀐 파일이 너무 많아 다 확인할 수 없어 컴퓨터에서 합칩니다 — 브랜치 ai-fix/${id}`, [[keyDrop(id)]]).catch(() => errText(e));
         await finish(id, 'reported').catch(() => log('bot_fix', 'finish_failed'));
         return errText(e);
       }

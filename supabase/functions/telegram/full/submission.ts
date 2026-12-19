@@ -36,6 +36,10 @@ const cause = (e: unknown) => (e instanceof HttpError ? `${e.status}` : '알 수
 // 약속된 코드(권한·없음·거절·충돌) = SQL이 확실히 안 바꿈. 그 밖(500·503 끊김) = 커밋됐는지 모름
 const definite = (e: unknown) => e instanceof HttpError && [400, 403, 404, 409].includes(e.status);
 const size = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
+// 12-19 최종 리뷰 M3: SQL의 conflict(잠금·새 제출)를 조사DB 글로 — 공통 conflict 글은 iWizard 이야기라 맞지 않는다. 409 그대로(definite)
+const as409 = (code: string) => (e: unknown): never => {
+  throw e instanceof HttpError && e.code === 'conflict' ? new HttpError(409, code, e.detail) : e;
+};
 
 function args(x: Record<string, unknown>): { day: string; name: string } {
   const day = typeof x.day === 'string' ? x.day.trim() : '';
@@ -99,7 +103,7 @@ async function remove(d: Deps, user: { name: string }, change: Change): Promise<
   const { day, name } = args(change.detail);
   const items = itemsOf(change.detail.drive);
   const want = change.preview as { submission?: boolean; counted_links?: number };
-  const plan = await d.db.rpc<Plan>('bot_submission_begin', { p_actor: user.name, p_day: day, p_name: name }); // 확인 + 잠금
+  const plan = await d.db.rpc<Plan>('bot_submission_begin', { p_actor: user.name, p_day: day, p_name: name }).catch(as409('submission_busy')); // 확인 + 잠금
   const release = () => d.db.rpc('bot_submission_end', { p_day: day, p_name: name }).catch(() => {});
   try {
     if (!!plan.submission !== !!want.submission || plan.counted_links !== want.counted_links) throw new HttpError(409, 'stale', '그새 바뀌었습니다 — 다시 말씀해 주세요');
@@ -126,7 +130,7 @@ async function remove(d: Deps, user: { name: string }, change: Change): Promise<
   }
   let out: { submissions?: number; upload_city?: number; counted_links?: number; boundaries?: number } = {};
   try {
-    out = await d.db.rpc('bot_submission_delete', { p_change: change.id, p_actor: user.name, p_day: day, p_name: name });
+    out = await d.db.rpc<typeof out>('bot_submission_delete', { p_change: change.id, p_actor: user.name, p_day: day, p_name: name }).catch(as409('submission_busy'));
   } catch (e) {
     if (definite(e)) {
       const stuck = await flip(d.storage, done, 'untrash');
@@ -138,7 +142,8 @@ async function remove(d: Deps, user: { name: string }, change: Change): Promise<
     const gone = await d.db.rpc<Plan>('bot_submission_plan', { p_day: day, p_name: name }).then(isEmpty, () => null);
     if (!gone) {
       await release();
-      throw new PartialFailure(`확인 필요 — 기록 지우기 응답을 못 받았습니다(${cause(e)}). Drive ${done.length}개는 휴지통에 그대로 둡니다 — 잠시 뒤 그날 그 사람 기록이 남았는지 확인해 주세요`);
+      // 12-19 최종 리뷰 M2: 다음 할 일 — 다시 하면 휴지통 것은 찾기에 안 나와 남은 기록만 지운다(이미 지워졌으면 「업로드가 없습니다」)
+      throw new PartialFailure(`확인 필요 — 기록 지우기 응답을 못 받았습니다(${cause(e)}). Drive ${done.length}개는 휴지통에 그대로 둡니다 — 같은 요청을 다시 하면 남은 기록만 지웁니다(이미 지워졌으면 「업로드가 없습니다」로 끝납니다)`);
     }
   }
   const lines = [
@@ -169,7 +174,7 @@ async function restore(d: Deps, user: { name: string }, change: Change): Promise
     throw new HttpError(502, 'drive_failed', `Drive 꺼내기 실패(${cause(e)})`);
   }
   try {
-    await d.db.rpc('bot_submission_restore', { p_change: Number(change.detail.target), p_actor: user.name });
+    await d.db.rpc('bot_submission_restore', { p_change: Number(change.detail.target), p_actor: user.name }).catch(as409('submission_exists'));
   } catch (e) {
     if (definite(e)) {
       const stuck = await flip(d.storage, back, 'trash');
@@ -223,7 +228,7 @@ export function submissionKind(deps: Deps): KindOps {
       const plan = await deps.db.rpc<Plan>('bot_submission_plan', { p_day: day, p_name: name });
       if (plan.too_old) throw bad('7일 지난 날이라 되돌릴 수 없습니다(다시 계산이 안 됨)');
       if (plan.computing) throw new HttpError(409, 'compute_running');
-      if (plan.submission) throw new HttpError(409, 'conflict', '같은 날 같은 이름 제출이 새로 있습니다 — 되돌리면 섞입니다');
+      if (plan.submission) throw new HttpError(409, 'submission_exists');
       const lines = [`기록 다시 넣기 + ${day} 다시 계산`, `Drive 꺼내기 ${items.length}개:`];
       for (const it of items) {
         const m = await deps.storage.meta(it.id);

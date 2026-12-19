@@ -1,7 +1,7 @@
 // 12-17 report: 위클리 계산법(웹 mapreport.js·format.js)과 같은 숫자 · 그날 실적 규칙 · 문서 묶음이 docs/domain과 같은지
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { cityReport, km2, type Bnd } from '../report.ts';
 import { DOCS } from '../docs.gen.ts';
 // @ts-ignore 웹 JS(타입 없음)
@@ -49,7 +49,10 @@ test('12-17 report 그날: 골목 = 그날 완료 골목(RK4는 메인으로), �
   });
 });
 
-test('12-17 docs.gen.ts = docs/domain/*.md (고치면 node scripts/gen_bot_docs.mjs)', () => {
+// 12-19 최종 리뷰 C1: docs/는 공개 저장소에 안 올린다(gitignore) — GitHub 러너(ai-fix 시험)에선 건너뛰고 이 PC에선 그대로 돈다.
+// docs 도구가 docs.gen.ts를 읽는 것은 tools.test.ts가 늘 본다.
+const DOMAIN = new URL('../../../../docs/domain', import.meta.url);
+test('12-17 docs.gen.ts = docs/domain/*.md (고치면 node scripts/gen_bot_docs.mjs)', { skip: !existsSync(DOMAIN) && 'docs/domain 없음(공개 저장소)' }, () => {
   assert.equal(readFileSync(new URL('../docs.gen.ts', import.meta.url), 'utf8'), botDocs());
   assert.ok(DOCS['연장'].includes('위클리'));
 });

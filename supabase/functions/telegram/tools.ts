@@ -96,6 +96,11 @@ const ERR: Record<string, string> = {
   not_mergeable: 'GitHub가 합칠 수 없다고 합니다(충돌이거나 브랜치 보호 규칙)',
   github_busy: 'GitHub 잠시 안 됨 — 다시 눌러 주세요', github_auth: 'GitHub 토큰 권한·만료를 확인하세요',
   writer_unavailable:'DB 바꾸기 설정이 안 되어 있습니다(관리자: ai_writer 마이그레이션 확인)',
+  // 12-19 최종 리뷰 M3·M6
+  drive_failed: 'Drive 작업이 실패했습니다', upstream_busy: '서버(DB·Drive) 연결이 잠시 안 됩니다 — 잠시 뒤 다시 해 주세요',
+  submission_busy: '그날 그 사람 조사DB를 다른 작업(이름 바꾸기·삭제)이 쓰는 중입니다 — 잠시 뒤 다시 해 주세요',
+  submission_exists: '같은 날 같은 이름 제출이 새로 있습니다(또는 이름 바꾸기·삭제 중) — 되돌리면 섞입니다',
+  too_many_files: '바뀐 파일이 너무 많아(1000개 넘음) 다 확인할 수 없습니다 — 컴퓨터에서 합쳐 주세요',
 };
 export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? e.code : e instanceof Error && /permission denied/.test(e.message) ? '볼 수 없는 표·칸입니다' : '처리하지 못했습니다');
 

@@ -178,7 +178,7 @@ export function driveKind(storage: Storage): KindOps {
       const ids = input.ids;
       if (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_IDS || ids.some((x) => typeof x !== 'string' || !x.trim())) throw bad(`ids는 id 글자의 배열(1~${MAX_IDS}개)이어야 합니다`);
       if (new Set(ids).size !== ids.length) throw bad('같은 id가 두 번 들어 있습니다');
-      const reason = str(input.reason);
+      const reason = str(input.reason).slice(0, 200); // 12-19 최종 리뷰 M4: 모델이 준 글 — 요약·기록이 끝없이 길어지지 않게
       if (!reason) throw bad('reason(왜 하는지)이 필요합니다');
       let to = '', name = '';
       if (op === 'move') {
