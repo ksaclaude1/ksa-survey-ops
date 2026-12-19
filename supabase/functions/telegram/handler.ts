@@ -334,8 +334,8 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
     }
     let answer = out.text;
     if (out.change) {
-      // 12-19 전체 권한: 미리보기 = 버튼 글([실행]·[취소]) — 글자 「예」로는 실행 안 됨
-      if (answer.trim()) await save(answer);
+      // 12-19 전체 권한: 미리보기 = 버튼 글([실행]·[취소]) — 글자 「예」로는 실행 안 됨.
+      // 12-20: 이 턴의 비서 글은 보내지 않는다 — 실행 전에 「했습니다」라고 말하는 거짓말 막기(코드가 만든 미리보기 + 버튼만)
       const c = out.change;
       const msg = await sendButtons(env, fetchFn, log, chatId, c.text, [[{ text: '실행', callback_data: `c:go:${c.id}` }, { text: '취소', callback_data: `c:no:${c.id}` }]]);
       if (msg === null) return void (await reply('확인 버튼 글을 보내지 못했습니다(텔레그램 오류) — 잠시 뒤 다시 말씀해 주세요.'));

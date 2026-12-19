@@ -8,6 +8,7 @@ import { DRIVE_CHANGE_TOOL, DRIVE_FIND_TOOL, driveFind, driveKind } from './full
 import { CODE_FIX_TOOL, fixKind, makeFixes } from './full/fix.ts';
 import { githubTools, makeGh } from './full/github.ts';
 import { SUBMISSION_DELETE_TOOL, submissionKind } from './full/submission.ts';
+import { VIDEO_DELETE_TOOL, videoKind } from './full/video.ts';
 import { WEB_ACTION_TOOL, webKind } from './full/web_action.ts';
 import { makeBrain } from './brain.ts';
 import { makeBotHandler } from './handler.ts';
@@ -31,6 +32,7 @@ const full = makeFull(fullDb, {
   drive_find: { def: DRIVE_FIND_TOOL, read: (_user, input) => driveFind(driveStorage, input) },
   drive_change: { def: DRIVE_CHANGE_TOOL, change: driveKind(driveStorage) },
   submission_delete: { def: SUBMISSION_DELETE_TOOL, change: submissionKind({ db: fullDb, storage: driveStorage, env: tools.ctxFor('').env, fetchFn: fetch, now: () => new Date() }) },
+  video_delete: { def: VIDEO_DELETE_TOOL, change: videoKind({ db: fullDb, storage: driveStorage, env: tools.ctxFor('').env, fetchFn: fetch, log: console.error }) },
   ...githubTools(gh), // gh_runs·gh_run_log·gh_rerun·gh_cancel·gh_dispatch
   code_fix: { def: CODE_FIX_TOOL, change: fixKind({ db: fullDb, env: env as never, fetchFn: fetch }) }, // 12-19 코드 고치기 맡기기(결과·버튼은 fixes)
 }, console.error);

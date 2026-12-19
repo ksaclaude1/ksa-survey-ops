@@ -100,6 +100,9 @@ const ERR: Record<string, string> = {
   drive_failed: 'Drive 작업이 실패했습니다', upstream_busy: '서버(DB·Drive) 연결이 잠시 안 됩니다 — 잠시 뒤 다시 해 주세요',
   submission_busy: '그날 그 사람 조사DB를 다른 작업(이름 바꾸기·삭제)이 쓰는 중입니다 — 잠시 뒤 다시 해 주세요',
   submission_exists: '같은 날 같은 이름 제출이 새로 있습니다(또는 이름 바꾸기·삭제 중) — 되돌리면 섞입니다',
+  // 12-20 영상조사DB 삭제(full/video.ts)
+  etc_merging: 'ETC 병합 중입니다 — 끝난 뒤 다시 해 주세요',
+  video_exists: '같은 날 같은 이름 영상조사DB가 새로 올라와 있습니다 — 되돌리면 섞입니다',
   too_many_files: '바뀐 파일이 너무 많아(1000개 넘음) 다 확인할 수 없습니다 — 컴퓨터에서 합쳐 주세요',
 };
 export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? e.code : e instanceof Error && /permission denied/.test(e.message) ? '볼 수 없는 표·칸입니다' : '처리하지 못했습니다');

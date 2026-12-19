@@ -89,6 +89,18 @@ test('미리보기 성공 → 버튼 글(실행·취소), 아직 execute 0번', 
   assert.equal(msg, 101); // 버튼 글 번호를 기억(set_msg)
 });
 
+test('12-20 미리보기가 있으면 비서 글은 안 나가고 버튼 글만 나간다(「했다」 거짓말 막기)', async (t) => {
+  const r = await rig(t);
+  r.setBrain(async (c) => ({ text: 'Drive 휴지통 보내기 1개 했습니다', change: await r.full.preview(c.user, 'db_change', {}, c.chat, c.tg) }));
+  await r.dm(ADMIN, '지워 줘');
+  const texts = r.sent.filter((x) => x.method === 'sendMessage').map((x) => String(x.body.text));
+  assert.equal(texts.length, 1, '보낸 글은 버튼 글 하나');
+  assert.ok(!texts.some((x) => /했습니다/.test(x)), texts.join('|'));
+  assert.match(texts[0], /users 1행 수정/);
+  assert.ok(r.buttons().body.reply_markup.inline_keyboard[0].length === 2);
+  assert.equal(r.s.calls.exec, 0);
+});
+
 test('[실행] → execute 1번, 버튼 글이 결과로 바뀜, status executed', async (t) => {
   const r = await rig(t);
   await r.dm(ADMIN, '바꿔');
@@ -250,6 +262,9 @@ test('전체 권한 도구는 full_control + 1:1에서만', async () => {
   const on = await names(admin, true);
   assert.ok(on.tools.includes('db_change') && on.tools.includes('change_undo'));
   assert.match(on.system, /submission_delete/);
+  assert.match(on.system, /video_delete/); // 12-20 영상조사DB 삭제
+  assert.match(on.system, /\[실행\]을 눌러야 바뀐다/); // 12-20 「했다」 거짓말 막기
+  assert.match(on.system, /기록 #번호/);
   assert.ok(!(await names(admin, false)).tools.includes('db_change')); // 단톡방
   const off = await names({ ...admin, full_control: false }, true); // 전체 권한 아님
   assert.ok(!off.tools.includes('db_change') && !off.tools.includes('change_undo'));

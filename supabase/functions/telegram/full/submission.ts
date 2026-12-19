@@ -32,12 +32,12 @@ type Plan = {
 const SHOW_BIDS = 20;
 
 const bad = (why: string) => new HttpError(400, 'bad_request', why);
-const cause = (e: unknown) => (e instanceof HttpError ? `${e.status}` : '알 수 없는 오류');
+export const cause = (e: unknown) => (e instanceof HttpError ? `${e.status}` : '알 수 없는 오류');
 // 약속된 코드(권한·없음·거절·충돌) = SQL이 확실히 안 바꿈. 그 밖(500·503 끊김) = 커밋됐는지 모름
-const definite = (e: unknown) => e instanceof HttpError && [400, 403, 404, 409].includes(e.status);
-const size = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
+export const definite = (e: unknown) => e instanceof HttpError && [400, 403, 404, 409].includes(e.status);
+export const size = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 // 12-19 최종 리뷰 M3: SQL의 conflict(잠금·새 제출)를 조사DB 글로 — 공통 conflict 글은 iWizard 이야기라 맞지 않는다. 409 그대로(definite)
-const as409 = (code: string) => (e: unknown): never => {
+export const as409 = (code: string) => (e: unknown): never => {
   throw e instanceof HttpError && e.code === 'conflict' ? new HttpError(409, code, e.detail) : e;
 };
 
@@ -49,7 +49,7 @@ function args(x: Record<string, unknown>): { day: string; name: string } {
   return { day, name };
 }
 
-function itemsOf(v: unknown): DriveItem[] {
+export function itemsOf(v: unknown): DriveItem[] {
   if (!Array.isArray(v) || !v.every((i) => i && typeof i === 'object' && typeof (i as DriveItem).id === 'string')) {
     throw new HttpError(500, 'not_found', 'Drive 기록이 없습니다');
   }
@@ -76,7 +76,7 @@ export async function dayDriveItems(storage: Storage, dday: string, name: string
 }
 
 // ids를 거꾸로 trash/untrash — 못 한 개수
-async function flip(storage: Storage, ids: string[], op: 'trash' | 'untrash'): Promise<number> {
+export async function flip(storage: Storage, ids: string[], op: 'trash' | 'untrash'): Promise<number> {
   let stuck = 0;
   for (const id of [...ids].reverse()) {
     try { await storage[op](id); } catch { stuck++; }
