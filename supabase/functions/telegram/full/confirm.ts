@@ -25,6 +25,16 @@ export type Full = {
   cancel(user: BotUser, id: number, tg: string): Promise<string>;
 };
 
+/** ops.execute가 중간에 실패했을 때 무엇이 되고 안 됐는지 알리는 오류 — text = 그 한국어 설명(예: 「일부 되돌림: Drive 2개 되돌림, 1개 못 되돌림」). 글은 「실패: 이유 · {text}」 */
+export class PartialFailure extends Error {
+  readonly text: string;
+  constructor(text: string) {
+    super(text);
+    this.text = text;
+    this.name = 'PartialFailure';
+  }
+}
+
 export const MSG = {
   expired: '10분이 지나 취소됐습니다 — 다시 말씀해 주세요',
   gone: '이미 처리했습니다',
@@ -110,21 +120,30 @@ export function makeFull(db: Db, registry: Record<string, FullTool>, log: Logger
       if (r.status === 'forbidden') return MSG.forbidden;
       if (r.status !== 'ok' || !r.change) return MSG.gone;
       const c = toChange(r.change);
+      let out: string;
       try {
         const ops = opsOf(c.detail._tool);
         if (!ops) throw new HttpError(500, 'not_found', '실행 방법을 찾지 못했습니다');
-        const out = await ops.execute(user, c);
+        out = await ops.execute(user, c);
+      } catch (e) {
+        log('bot_full', 'execute_failed', c.kind);
+        const left = e instanceof PartialFailure ? e.text : '바뀐 것 없음';
+        const msg = `${why(e)} · ${left}`;
+        await db.rpc('bot_change_finish', { p_id: id, p_status: 'failed', p_result: msg }).catch(() => log('bot_full', 'finish_failed'));
+        return `실패: ${msg}`;
+      }
+      // 기록 번호를 글에 넣는다 — 모델이 change_undo에 쓸 번호(버튼 글·대화 기록으로 간다)
+      const shown = `${out} (기록 #${id})`;
+      try {
         await db.rpc('bot_change_finish', { p_id: id, p_status: 'executed', p_result: out });
         if (c.kind === 'undo' && c.detail.target != null) {
           await db.rpc('bot_change_finish', { p_id: Number(c.detail.target), p_status: 'undone', p_result: `#${id}로 되돌림` });
         }
-        return out;
-      } catch (e) {
-        log('bot_full', 'execute_failed', c.kind);
-        const msg = why(e);
-        await db.rpc('bot_change_finish', { p_id: id, p_status: 'failed', p_result: msg }).catch(() => log('bot_full', 'finish_failed'));
-        return `실패: ${msg} · 바뀐 것 없음`;
+      } catch {
+        log('bot_full', 'finish_failed');
+        return `${shown}\n실행됨, 기록 저장 실패 #${id}`; // 바뀐 건 그대로 — 실패로 알리지 않는다
       }
+      return shown;
     },
     async cancel(_user, id, tg) {
       return (await db.rpc<boolean>('bot_change_cancel', { p_id: id, p_tg: tg })) ? MSG.cancelled : MSG.gone;

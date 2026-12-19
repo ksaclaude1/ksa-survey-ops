@@ -8,7 +8,7 @@ import { makeDb } from '../../upload-session/db.ts';
 import { HttpError } from '../../upload-session/errors.ts';
 import { EXECUTOR, makeBrain, type BrainFull } from '../brain.ts';
 import { makeBotHandler, type BotUser } from '../handler.ts';
-import { makeFull, renderPreview, type FullTool, type Preview } from '../full/confirm.ts';
+import { makeFull, PartialFailure, renderPreview, type FullTool, type Preview } from '../full/confirm.ts';
 
 const env = { SUPABASE_URL: 'https://proj.supabase.test', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, TG_TOKEN: 'tok', TG_SECRET: 's', TG_BOT_USERNAME: 'KsaBot' };
 const ADMIN = 1001, SURV = 1002;
@@ -96,7 +96,9 @@ test('[실행] → execute 1번, 버튼 글이 결과로 바뀜, status executed
   await r.click(ADMIN, `c:go:${id}`, 101);
   assert.equal(r.s.calls.exec, 1);
   const edit = r.sent.filter((x) => x.method === 'editMessageText').at(-1)!;
-  assert.equal(edit.body.text, `바꿨습니다(#${id})`);
+  assert.equal(edit.body.text, `바꿨습니다(#${id}) (기록 #${id})`); // 기록 번호가 글에 있어야 모델이 change_undo에 쓴다
+  const saved = (await r.pg.query(`select text from bot_messages order by id desc limit 1`)) as { text: string }[];
+  assert.match(saved[0].text, new RegExp(`기록 #${id}`)); // 대화 기록에도 남는다
   assert.deepEqual(edit.body.reply_markup.inline_keyboard, []);
   assert.equal((await r.changes())[0].status, 'executed');
 });
@@ -165,6 +167,29 @@ test('실행 중 던지면 failed + 「실패: … · 바뀐 것 없음」', asy
   assert.match(r.sent.filter((x) => x.method === 'editMessageText').at(-1)!.body.text, /^실패: .*제약 위반 · 바뀐 것 없음$/);
 });
 
+test('PartialFailure = 「실패: 이유 · 그 글」, 기록 저장이 실패해도 실행됨은 실패로 알리지 않는다', async (t) => {
+  const r = await rig(t);
+  r.s.registry.db_change.change!.execute = async () => { throw new PartialFailure('일부 되돌림: 2개 되돌림, 1개 못 되돌림'); };
+  await r.dm(ADMIN, '바꿔');
+  await r.click(ADMIN, `c:go:${(await r.changes())[0].id}`, 101);
+  const text = r.sent.filter((x) => x.method === 'editMessageText').at(-1)!.body.text as string;
+  assert.match(text, /^실패: .* · 일부 되돌림: 2개 되돌림, 1개 못 되돌림$/);
+  assert.ok(!text.includes('바뀐 것 없음'));
+  assert.equal((await r.changes())[0].status, 'failed');
+
+  // 성공 뒤 finish가 안 되는 경우: 바뀐 것은 그대로 → 「실행됨, 기록 저장 실패」
+  const s = setup();
+  const rpc = async (fn: string) => {
+    if (fn === 'bot_change_take') return { status: 'ok', change: { id: 5, kind: 'db', who: '배준호', tg_id: '1', chat: 1, detail: { _tool: 'db_change' }, preview: {} } };
+    throw new Error('db down');
+  };
+  const f = makeFull({ rpc } as never, s.registry, () => {});
+  const out = await f.execute(admin, 5, '1');
+  assert.match(out, /실행됨, 기록 저장 실패 #5/);
+  assert.ok(!out.startsWith('실패'));
+  assert.equal(s.calls.exec, 1);
+});
+
 test('긴 미리보기는 3900자 안', () => {
   const one = renderPreview({ ...PREVIEW, text: '가'.repeat(10000) });
   assert.ok(one.length <= 3900 && one.includes('…'), String(one.length));
@@ -189,7 +214,7 @@ test('change_undo는 대상 kind의 undo 미리보기를 만든다', async (t) =
   assert.match(u.text, /^되돌리기/);
   const rows = (await r.pg.query(`select kind, undo_of::int from bot_changes where id = ${u.id}`)) as { kind: string; undo_of: number }[];
   assert.deepEqual(rows[0], { kind: 'undo', undo_of: id });
-  assert.equal(await r.full.execute(admin, u.id, String(ADMIN)), `바꿨습니다(#${u.id})`);
+  assert.equal(await r.full.execute(admin, u.id, String(ADMIN)), `바꿨습니다(#${u.id}) (기록 #${u.id})`);
   assert.equal((await r.changes()).find((c) => c.id === id)!.status, 'undone'); // 원래 기록이 되돌림 처리
   await assert.rejects(r.full.preview(admin, 'change_undo', { change_id: 99999 }, ADMIN, String(ADMIN)), /not_found/);
 });
