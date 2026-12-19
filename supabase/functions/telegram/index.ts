@@ -5,6 +5,7 @@ import { makeDb } from '../upload-session/db.ts';
 import { makeFull } from './full/confirm.ts';
 import { DB_CHANGE_TOOL, dbKind } from './full/db_change.ts';
 import { DRIVE_CHANGE_TOOL, DRIVE_FIND_TOOL, driveFind, driveKind } from './full/drive.ts';
+import { githubTools, makeGh } from './full/github.ts';
 import { SUBMISSION_DELETE_TOOL, submissionKind } from './full/submission.ts';
 import { WEB_ACTION_TOOL, webKind } from './full/web_action.ts';
 import { makeBrain } from './brain.ts';
@@ -27,6 +28,7 @@ const full = makeFull(fullDb, {
   drive_find: { def: DRIVE_FIND_TOOL, read: (_user, input) => driveFind(driveStorage, input) },
   drive_change: { def: DRIVE_CHANGE_TOOL, change: driveKind(driveStorage) },
   submission_delete: { def: SUBMISSION_DELETE_TOOL, change: submissionKind({ db: fullDb, storage: driveStorage, env: tools.ctxFor('').env, fetchFn: fetch, now: () => new Date() }) },
+  ...githubTools(makeGh(env as { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fetch)), // gh_runs·gh_run_log·gh_rerun·gh_cancel·gh_dispatch
 }, console.error);
 const brain = makeBrain(env.ANTHROPIC_API_KEY ?? '', fetch, tools.readTool, console.error, undefined,
   { tools: full.tools(), isChange: full.isChange, read: full.read, preview: full.preview });

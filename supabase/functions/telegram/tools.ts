@@ -92,7 +92,9 @@ const ERR: Record<string, string> = {
   reader_unavailable: '자유 조회 설정이 안 되어 있습니다(관리자: ai_reader 마이그레이션 확인)',
   // 12-19 전체 권한 db_change
   bad_ops: '도구 입력이 맞지 않습니다', stale: '그새 데이터가 바뀌었습니다 — 다시 말씀해 주세요',
-  writer_unavailable: 'DB 바꾸기 설정이 안 되어 있습니다(관리자: ai_writer 마이그레이션 확인)',
+  // 12-19 GitHub 도구(github.ts)
+  github_busy: 'GitHub 잠시 안 됨 — 다시 눌러 주세요', github_auth: 'GitHub 토큰 권한·만료를 확인하세요',
+  writer_unavailable:'DB 바꾸기 설정이 안 되어 있습니다(관리자: ai_writer 마이그레이션 확인)',
 };
 export const errText = (e: unknown) => (e instanceof HttpError ? ERR[e.code] ?? e.code : e instanceof Error && /permission denied/.test(e.message) ? '볼 수 없는 표·칸입니다' : '처리하지 못했습니다');
 

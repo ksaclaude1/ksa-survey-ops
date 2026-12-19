@@ -10,7 +10,7 @@ import { report } from './report.ts';
 export type ComputePayload = { day: string; reason: 'all_done' | 'manual' | 'late'; run_id: number };
 
 // 'owner/name' — 이상한 값이 URL 경로를 바꾸지 못하게. 모양이 틀리면 설정 안 된 것으로 본다.
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export function githubConfigured(env: Env): boolean {
   return REPO_RE.test(env.GITHUB_REPO ?? '') && (env.GITHUB_TOKEN ?? '') !== '';
