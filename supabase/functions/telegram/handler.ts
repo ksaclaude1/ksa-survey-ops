@@ -17,6 +17,7 @@ import { makeLockout } from '../upload-session/lockout.ts';
 import { flushBot } from '../upload-session/bot_notify.ts';
 import { apply, load, loadPc, loadWeekly, PICK_TOOLS, view, type Cand, type PickArgs } from './picker.ts';
 import { MSG, type Full } from './full/confirm.ts';
+import type { FixReport, Fixes } from './full/fix.ts';
 
 /** guest = 12-16 허가한 단톡방의 등록 안 한 사람(보기 기능만 — 명령·PC로 받기·올리기·/저장 안 됨) */
 export type BotUser = { name: string; is_admin: boolean; can_command: boolean; guest?: boolean; full_control?: boolean };
@@ -87,7 +88,7 @@ const needs = (tool: string): 'cities' | 'cands' => (['weekly_shot', 'pc_get', '
 export const BUILTIN = new Set(['start', 'id', 'help', '도움말', '목록', '저장', '삭제', '받는폴더', 'folder', 'status', '현황', ...Object.keys(PICK_CMD)]);
 /** cands = 그날 iWizard 후보(iwizard_candidates) — 있으면 iWizard·ETC 병합 명령은 "예/아니오" 대신 버튼으로 고른다. */
 export type BotDeps = { brain: Brain; runCommand: RunCommand; defer: Defer; log?: Logger;
-  cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date; full?: Full };
+  cands?: (user: BotUser, day: string) => Promise<Cand>; cities?: () => Promise<{ id: number; name: string }[]>; pcPeople?: () => Promise<string[]>; now?: () => Date; full?: Full; fixes?: Fixes };
 type Callback = { id: string; from: TgUser; data?: string; message?: { message_id: number; chat: { id: number; type: string }; text?: string } };
 
 const YES = new Set(['예', '네', '응', 'ㅇㅇ', 'ㅇ', 'yes', 'y', 'ok', '확인', '실행', '좋아']);
@@ -374,6 +375,16 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
       await db.rpc('bot_save', { p_chat: key, p_text: done });
       return void (await ans());
     }
+    // 12-19 코드 고치기 결과 [합치기]·[버리기]·[다시 맡기기] — 권한·24시간·한 번만은 SQL(bot_fix_take)이 본다. 글 고치기는 fixes가 하고 여기선 알림만.
+    const fx = /^f:(merge|drop|retry):(\d{1,18})$/.exec(cq.data ?? '');
+    if (fx) {
+      if (!deps.fixes) return void (await ans('지원하지 않는 버튼입니다'));
+      const user = await whoIs(cq.from, cq.message!.chat);
+      if (!user) return void (await ans(MSG.forbidden));
+      const done = await deps.fixes.button(user, String(cq.from.id), fx[1] as 'merge' | 'drop' | 'retry', Number(fx[2]));
+      if (done !== MSG.gone && done !== MSG.forbidden) await db.rpc('bot_save', { p_chat: key, p_text: done });
+      return void (await ans(done));
+    }
     // 12-17 문제 알림 [확인](20261217001300) — 풀었음 표시, 버튼 없애고 누가 확인했는지
     const err = /^e:(\d{1,18})$/.exec(cq.data ?? '');
     if (err) {
@@ -441,6 +452,21 @@ export function makeBotHandler(env: BotEnv, fetchFn: FetchFn, deps: BotDeps): (r
 
   return async (req: Request): Promise<Response> => {
     if (req.method !== 'POST') return new Response('method', { status: 405 });
+    // 12-19 코드 고치기 러너가 결과를 보내는 길 — TG_SECRET보다 먼저. 헤더가 있으면 KSA_FIX_SECRET만 본다(틀리면 401, TG_SECRET은 통하지 않음).
+    const fixSecret = req.headers.get('X-Ksa-Fix-Secret');
+    if (fixSecret !== null) {
+      if (!sameSecret(env.KSA_FIX_SECRET ?? '', fixSecret)) return new Response('secret', { status: 401 });
+      const body = await req.text();
+      if (body.length > 1_000_000) return new Response('too large', { status: 413 });
+      let rep: FixReport | undefined;
+      try {
+        rep = (JSON.parse(body) as { ksa_fix?: FixReport }).ksa_fix;
+      } catch { /* 아래에서 400 */ }
+      if (!rep || typeof rep !== 'object' || !Number.isInteger(rep.fix_id)) return new Response('bad', { status: 400 });
+      if (!deps.fixes) return new Response('off', { status: 404 });
+      deps.defer(deps.fixes.report(rep).catch((e) => log('bot_fix', 'report_failed', e instanceof Error ? e.name : 'unknown')));
+      return new Response('ok', { status: 200 });
+    }
     if (!sameSecret(env.TG_SECRET ?? '', req.headers.get('X-Telegram-Bot-Api-Secret-Token'))) return new Response('secret', { status: 401 });
     const raw = await req.text();
     if (raw.length > 1_000_000) return new Response('too large', { status: 413 });

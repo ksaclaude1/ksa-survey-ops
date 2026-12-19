@@ -10,6 +10,7 @@ export type BotEnv = {
   ANTHROPIC_API_KEY?: string;
   GITHUB_REPO?: string;
   GITHUB_TOKEN?: string;
+  KSA_FIX_SECRET?: string; // 12-19 코드 고치기 러너가 결과를 보낼 때 X-Ksa-Fix-Secret으로 보내는 비밀값(TG_SECRET과 따로)
 };
 
 const MAX_TEXT = 4000; // 텔레그램 글 한 개 상한(4096) 아래

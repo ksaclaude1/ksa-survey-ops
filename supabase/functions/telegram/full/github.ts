@@ -85,7 +85,8 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
     if (s >= 500 || s === 429) throw new HttpError(503, 'github_busy');
     if (s === 401 || s === 403) throw new HttpError(502, 'github_auth');
     if (s === 404) throw new HttpError(404, 'not_found');
-    if (s === 405 || s === 409) throw new HttpError(409, 'stale'); // 합치기: 머리가 바뀜·합칠 수 없음
+    if (s === 405) throw new HttpError(409, 'not_mergeable'); // 12-19 합치기: 합칠 수 없음(충돌·브랜치 보호) — 머리가 바뀐 409와 따로
+    if (s === 409) throw new HttpError(409, 'stale'); // 합치기: 머리가 바뀜
     throw new HttpError(502, 'dispatch_failed', `github_${s}`);
   }
   const api = async (method: string, path: string, body?: unknown): Promise<Response> => ok(await send(method, `https://api.github.com/repos/${repo}${path}`, body));
@@ -98,6 +99,11 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
     return (j.jobs ?? []).filter((x: Json) => x.conclusion === 'failure');
   }
   const branchPath = (b: string) => b.split('/').map(encodeURIComponent).join('/');
+  // 12-19 칸이 없으면 'undefined' 글자를 돌려주지 말고 던진다(그 글자로 합치기 조건이 맞아 보이지 않게)
+  const need = (v: unknown): string => {
+    if (typeof v !== 'string' || !v) throw new HttpError(502, 'dispatch_failed', 'github_bad_response');
+    return v;
+  };
 
   const gh: Gh = {
     async runs(q) {
@@ -147,7 +153,7 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
     },
     async pr(n) {
       const p = await getJson(`/pulls/${n}`);
-      return { number: Number(p.number), head_sha: String(p.head?.sha), base_sha: String(p.base?.sha), mergeable: p.mergeable ?? null, state: String(p.state), branch: String(p.head?.ref) };
+      return { number: Number(p.number), head_sha: need(p.head?.sha), base_sha: need(p.base?.sha), mergeable: p.mergeable ?? null, state: need(p.state), branch: need(p.head?.ref) };
     },
     async prFiles(n) {
       const out: string[] = [];
@@ -159,14 +165,19 @@ export function makeGh(env: { GITHUB_TOKEN?: string; GITHUB_REPO?: string }, fet
       return out;
     },
     async mainSha() {
-      return String((await getJson('/git/ref/heads/main')).object?.sha);
+      return need((await getJson('/git/ref/heads/main')).object?.sha);
     },
     async merge(n, headSha) {
       const r = await (await api('PUT', `/pulls/${n}/merge`, { merge_method: 'squash', sha: headSha })).json() as Json;
-      return String(r.sha);
+      return need(r.sha);
     },
     async closePr(n) { await (await api('PATCH', `/pulls/${n}`, { state: 'closed' })).body?.cancel(); },
-    async deleteBranch(name) { await (await api('DELETE', `/git/refs/heads/${branchPath(name)}`)).body?.cancel(); },
+    async deleteBranch(name) {
+      // 12-19 이미 없는 브랜치(404 없음·422 참조 없음)는 성공 — 합치기 때 GitHub가 지웠을 수도 있다
+      const res = await send('DELETE', `https://api.github.com/repos/${repo}/git/refs/heads/${branchPath(name)}`);
+      if (res.status === 404 || res.status === 422) return void (await res.body?.cancel());
+      await (await ok(res)).body?.cancel();
+    },
   };
   return gh;
 }

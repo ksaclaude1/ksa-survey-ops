@@ -192,6 +192,29 @@ test('PR 동작: pr·prFiles(쪽 넘김)·mainSha·merge(squash+sha)·closePr·d
   ]);
 });
 
+test('12-19 칸이 빠진 응답은 「undefined」 글자 대신 던진다(pr·mainSha·merge)', async () => {
+  const e1 = await rig(() => json({ number: 7, state: 'open', head: {}, base: { sha: 'b' } })).gh.pr(7).catch((x) => x);
+  assert.ok(e1 instanceof HttpError && e1.code === 'dispatch_failed' && e1.detail === 'github_bad_response');
+  assert.equal((await rig(() => json({ number: 7, state: 'open', head: { sha: 'h', ref: 'r' } })).gh.pr(7).catch((x) => x)).code, 'dispatch_failed'); // base 없음
+  assert.equal((await rig(() => json({ object: {} })).gh.mainSha().catch((x) => x)).code, 'dispatch_failed');
+  assert.equal((await rig(() => json({ merged: true })).gh.merge(7, 'h').catch((x) => x)).code, 'dispatch_failed');
+});
+
+test('12-19 merge 405(합칠 수 없음)는 409(머리 바뀜)와 다른 코드, 글도 따로', async () => {
+  const a = await rig(() => json({}, 405)).gh.merge(7, 'h').catch((x) => x);
+  const b = await rig(() => json({}, 409)).gh.merge(7, 'h').catch((x) => x);
+  assert.deepEqual([a.code, b.code], ['not_mergeable', 'stale']);
+  assert.notEqual(errText(a), errText(b));
+  assert.match(errText(a), /합칠 수 없/);
+});
+
+test('12-19 deleteBranch: 이미 없음(404·422)은 성공, 그 밖의 오류는 그대로 던진다', async () => {
+  await rig(() => json({}, 404)).gh.deleteBranch('ai-fix/3');
+  await rig(() => json({ message: 'Reference does not exist' }, 422)).gh.deleteBranch('ai-fix/3');
+  assert.equal((await rig(() => json({}, 503)).gh.deleteBranch('ai-fix/3').catch((x) => x)).code, 'github_busy');
+  assert.equal((await rig(() => json({}, 403)).gh.deleteBranch('ai-fix/3').catch((x) => x)).code, 'github_auth');
+});
+
 test('merge: 머리가 바뀌었으면(409) stale, 503은 github_busy', async () => {
   assert.equal((await rig(() => json({}, 409)).gh.merge(7, 'h').catch((x) => x)).code, 'stale');
   assert.equal((await rig(() => json({}, 503)).gh.merge(7, 'h').catch((x) => x)).code, 'github_busy');
