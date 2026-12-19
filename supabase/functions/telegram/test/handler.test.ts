@@ -66,7 +66,7 @@ test('12-16 telegram handler', async (t) => {
   await dm(SURV, '오늘 현황?', 777);
   await dm(SURV, '오늘 현황?', 777);
   assert.equal(brainCalls.length, 1);
-  assert.deepEqual(brainCalls[0].user, { name: '조사자', is_admin: false, can_command: false });
+  assert.deepEqual(brainCalls[0].user, { name: '조사자', is_admin: false, can_command: false, full_control: false }); // 12-19 full_control 키 추가
   assert.equal(sent.at(-1)!.text, '안녕하세요');
   await dm(SURV, '고마워');
   assert.deepEqual(brainCalls[1].history.map((x) => x.role), ['user', 'assistant']); // 앞 대화 기억
