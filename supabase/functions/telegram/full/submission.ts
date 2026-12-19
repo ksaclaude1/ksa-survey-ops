@@ -27,7 +27,7 @@ export const SUBMISSION_DELETE_TOOL: ToolDef = {
 type Deps = { db: Db; storage: Storage; env: Env; fetchFn: FetchFn; now: () => Date };
 type Plan = {
   submission: { state?: string; rst_files?: number } | null; cities: number[]; counted_links: number; etc_merged: boolean;
-  iwizard: number[]; too_old: boolean; boundaries: { city_id: number; bid: string }[];
+  iwizard: number[]; too_old: boolean; computing: boolean; boundaries: { city_id: number; bid: string; human: boolean }[];
 };
 const SHOW_BIDS = 20;
 
@@ -81,6 +81,7 @@ async function flip(storage: Storage, ids: string[], op: 'trash' | 'untrash'): P
 }
 
 const isEmpty = (p: Plan) => !p.submission && p.counted_links === 0 && p.cities.length === 0;
+const firstN = (xs: string[]) => `${xs.slice(0, SHOW_BIDS).join(', ')}${xs.length > SHOW_BIDS ? ` …외 ${xs.length - SHOW_BIDS}개` : ''}`;
 
 async function requestCompute(d: Deps, actor: string, day: string, chat: number): Promise<string> {
   if (!githubConfigured(d.env)) return '계산은 다시 요청해 주세요(GitHub 설정 없음)';
@@ -187,20 +188,24 @@ export function submissionKind(deps: Deps): KindOps {
       const { day, name } = args(input);
       const plan = await deps.db.rpc<Plan>('bot_submission_plan', { p_day: day, p_name: name });
       if (plan.too_old) throw bad('7일 지난 날(또는 앞날)은 다시 계산할 수 없어 조사DB 삭제를 못 합니다');
+      if (plan.computing) throw new HttpError(409, 'compute_running'); // 도는 계산이 지운 것을 다시 쓸 수 있다
       const dday = day.replaceAll('-', '');
       const items = await dayDriveItems(deps.storage, dday, name);
       if (isEmpty(plan)) {
         throw new HttpError(404, 'not_found', items.length ? '그날 그 이름 업로드 기록(DB)이 없습니다 — Drive만 남았으면 drive_change로 지우세요' : '그날 그 이름 업로드가 없습니다');
       }
       const bids = plan.boundaries.map((b) => b.bid);
+      const human = plan.boundaries.filter((b) => b.human).map((b) => b.bid);
       const s = plan.submission;
       const lines = [
         `지울 기록: ${s ? `제출 1건(${s.state ?? '?'}, rst ${s.rst_files ?? 0}개)` : '제출 없음'} · 업로드 도시 ${plan.cities.length}곳 · 센 링크 ${plan.counted_links}개`,
         `Drive 휴지통 ${items.length}개:`,
         ...items.map((i) => `- ${i.path} (${i.folder ? `파일 ${i.files ?? 0}개·` : ''}${size(i.size)})`),
-        `다시 계산할 바운더리 ${bids.length}개: ${bids.slice(0, SHOW_BIDS).join(', ')}${bids.length > SHOW_BIDS ? ` …외 ${bids.length - SHOW_BIDS}개` : ''}`,
+        `다시 계산할 바운더리 ${bids.length}개: ${firstN(bids)}`,
         `그 뒤 ${day} 매일 계산을 다시 요청합니다(뒤 날짜도 이어서 다시).`,
       ];
+      // 사람 값과 자동 값은 시각으로 겨룬다 — 다시 계산이 자동 시각을 새로 찍어 지금 이기는 사람 값이 질 수 있다(알려진 한계)
+      if (human.length) lines.push(`⚠ 사람이 고친 값이 있는 바운더리 — 다시 계산 뒤 화면 값 확인 필요: ${firstN(human)}`);
       if (plan.etc_merged) lines.push('⚠ 그날 ETC 병합이 끝났습니다 — 실행 뒤 ETC 병합을 다시 하세요(/merge)');
       if (plan.iwizard.length) lines.push(`⚠ iWizard 요청 ${plan.iwizard.map((i) => `#${i}`).join(', ')}에 들어 있습니다 — iWizard 쪽은 되돌릴 수 없음`);
       lines.push('되돌리기는 7일 안만 됩니다');
@@ -217,6 +222,7 @@ export function submissionKind(deps: Deps): KindOps {
       const items = itemsOf(change.detail.drive);
       const plan = await deps.db.rpc<Plan>('bot_submission_plan', { p_day: day, p_name: name });
       if (plan.too_old) throw bad('7일 지난 날이라 되돌릴 수 없습니다(다시 계산이 안 됨)');
+      if (plan.computing) throw new HttpError(409, 'compute_running');
       if (plan.submission) throw new HttpError(409, 'conflict', '같은 날 같은 이름 제출이 새로 있습니다 — 되돌리면 섞입니다');
       const lines = [`기록 다시 넣기 + ${day} 다시 계산`, `Drive 꺼내기 ${items.length}개:`];
       for (const it of items) {

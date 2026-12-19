@@ -6,10 +6,13 @@
 --   X가 D에 센 링크(counted_links, 어떤 이유든)의 바운더리 ∪ 그 도시들에서 자동 날짜(done_auto_day·start_auto·end_auto)가 D 이후이거나
 --   계산이 켠 현장 완료(field_done_by '자동')의 날(리야드)이 D 이후인 바운더리. D 전에 이미 완료된(status_auto 완료, 완료 날 < D 또는 모름)
 --   바운더리는 뺀다 — 그날부터 동결이라 X도 뒤 날짜도 바꿀 수 없었고, 되돌리면 완료가 사라진다.
--- 대상은 자동 칸을 되돌리고(admin_recompute_reset 20261124000100 53~62행과 같은 칸 — 날짜는 D 이후인 것만, 사람 값·done_filled_*는 그대로)
+-- 대상은 자동 칸을 되돌리고(admin_recompute_reset 20261124000100 53~62행과 같은 칸 — 완료는 늘, 시작일은 D 이후인 것만, 사람 값·done_filled_*는 그대로)
 -- compute_rebuild(20261219000300)에 (도시, D, bid)를 넣는다 → D 계산(compute.yml --replay-forward)이 그날 증거가 없어도 앞 날까지 센
 -- 링크로 다시 쌓고, 뒤 날짜는 replay가 다시 돈다.
 -- 되돌리기(bot_submission_restore, 7일 안 = 다시 계산 창): 백업한 기록을 다시 넣고 같은 규칙으로 되돌린 뒤 다시 계산.
+-- 계산이 대기·도는 중이면 begin·delete·restore 모두 거절(compute_running).
+-- 알려진 한계: 사람 값과 자동 값은 시각으로 겨룬다(status_manual_wins 등). 다시 계산이 자동 시각을 now()로 찍으므로 지금 이기는 사람 값이
+-- 다시 계산 뒤 질 수 있다 — 고치지 않고 미리보기에 그 바운더리를 보여 준다(컨트롤러 결정).
 
 -- 대상 바운더리(내부용 — 권한 없음)
 create function public.bot_submission_targets(p_day date, p_name text)
@@ -25,27 +28,39 @@ returns table (city_id bigint, bid text) language sql stable security definer se
    where not (b.status_auto = '완료' and coalesce(b.done_auto_day < p_day, true));
 $$;
 
+-- 계산이 대기·도는 중인가(20261105001800 boundary_edit과 같은 막기 — 3시간 넘은 것은 죽은 러너로 본다). 도는 계산이 이미 받은 X의 rst를
+-- 되돌린 뒤에 다시 쓰거나(상태는 올리기만) 다시 쌓기 목록을 먼저 읽어 가 버리면 숫자가 어긋난다.
+create function public.bot_compute_busy()
+returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.compute_runs where status in ('queued', 'running') and requested_at > now() - interval '3 hours');
+$$;
+
 -- 대상(p_t = [{city_id, bid}])의 자동 칸 되돌리기 + 다시 쌓기 목록 + 그 바운더리의 D 이후 날짜별 기록 지우기(내부용). 되돌린 바운더리 수.
+-- 완료(done_auto_day·end_auto)는 늘 지운다: D 전에 끝난 바운더리는 대상이 아니라, 대상의 완료는 D 이후 계산이 정한 것이다 — 148차 자동 완료는
+-- 완료일이 앞 날(마지막 조사한 날)이라 「D 이후」만 지우면 진행중 + 자동 완료일로 남고 date_status가 완료로 읽는다. 지운 칸의 _at만 비운다
+-- (남기는 값의 시각은 그대로 — 사람 값과 겨루는 시각, status_manual_wins 등).
 create function public.bot_submission_reset(p_day date, p_t jsonb)
 returns int language plpgsql security definer set search_path = public as $$
 declare
   v_n int;
 begin
   update public.boundaries b set
-      status_auto = '진행예정', status_auto_at = null,
-      done_m = 0, done_m_at = null, done_rk4_m = 0, rk4_total_m = null,
-      done_auto_day = case when b.done_auto_day >= p_day then null else b.done_auto_day end,
+      status_auto = '진행예정',
+      status_auto_at = case when b.status_auto is distinct from '진행예정' then null else b.status_auto_at end,
+      done_m = 0, done_rk4_m = 0, rk4_total_m = null,
+      done_m_at = case when b.done_m is distinct from 0 or b.done_rk4_m is distinct from 0 then null else b.done_m_at end,
+      done_auto_day = null,
       manual_rk4_day = case when b.manual_rk4_day >= p_day then null else b.manual_rk4_day end, -- D 전 것을 지우면 늦은 완료 따라잡기가 옛 날을 다시 돈다
       start_auto = case when b.start_auto >= p_day then null else b.start_auto end,
       start_auto_at = case when b.start_auto >= p_day then null else b.start_auto_at end,
       start_flag = case when b.start_auto >= p_day then null else b.start_flag end,
-      end_auto = case when b.end_auto >= p_day then null else b.end_auto end,
-      end_auto_at = case when b.end_auto >= p_day then null else b.end_auto_at end,
-      end_flag = case when b.end_auto >= p_day then null else b.end_flag end,
+      end_auto = null, end_auto_at = null, end_flag = null,
       field_done = case when x.auto_field then false else b.field_done end,
       field_done_at = case when x.auto_field then null else b.field_done_at end,
       field_done_by = case when x.auto_field then null else b.field_done_by end
-    from (select t.city_id, t.bid, (b2.field_done_by = '자동' and (b2.field_done_at at time zone 'Asia/Riyadh')::date >= p_day) is true as auto_field
+    -- 계산이 켠 현장 완료: 그 날이 D 이후이거나, D 이후 자동 완료로 켜진 것(트리거가 현장 완료일을 완료일 = 앞 날로 고쳐 씀)
+    from (select t.city_id, t.bid,
+                 (b2.field_done_by = '자동' and ((b2.field_done_at at time zone 'Asia/Riyadh')::date >= p_day or b2.done_auto_day >= p_day)) is true as auto_field
             from jsonb_to_recordset(p_t) as t(city_id bigint, bid text)
             join public.boundaries b2 on b2.city_id = t.city_id and b2.bid = t.bid) x
    where b.city_id = x.city_id and b.bid = x.bid;
@@ -78,8 +93,12 @@ returns jsonb language sql stable security definer set search_path = public as $
           and ((r.day = p_day and p_name = any (r.names))
                or exists (select 1 from jsonb_array_elements(r.more) e where (e->>'day')::date = p_day and coalesce(e->'names', '[]'::jsonb) ? p_name))), '[]'::jsonb),
     'too_old', public.bot_submission_too_old(p_day),
+    'computing', public.bot_compute_busy(),
+    -- human = 지금 사람 값이 이김(상태·시작일·완료일) — 다시 계산이 자동 시각을 now()로 찍어 뒤집힐 수 있다(알려진 한계, 미리보기에 보임)
     'boundaries', coalesce((select jsonb_agg(jsonb_build_object('city_id', b.city_id, 'bid', b.bid, 'status_auto', b.status_auto,
-                                     'done_auto_day', b.done_auto_day, 'start_auto', b.start_auto, 'end_auto', b.end_auto)
+                                     'done_auto_day', b.done_auto_day, 'start_auto', b.start_auto, 'end_auto', b.end_auto,
+                                     'human', public.status_manual_wins(b) or (b.start_manual is not null and public.start_manual_wins(b))
+                                              or ((b.end_manual is not null or b.end_cleared) and public.end_manual_wins(b)))
                                    order by b.city_id, b.bid collate "C")
         from public.bot_submission_targets(p_day, p_name) t join public.boundaries b on b.city_id = t.city_id and b.bid = t.bid), '[]'::jsonb));
 $$;
@@ -98,6 +117,9 @@ begin
   end if;
   if v->'submission' = 'null'::jsonb and (v->>'counted_links')::int = 0 and jsonb_array_length(v->'cities') = 0 then
     raise exception 'not_found';
+  end if;
+  if (v->>'computing')::boolean then
+    raise exception 'compute_running';
   end if;
   delete from public.upload_rename_locks where at < now() - interval '5 minutes';
   insert into public.upload_rename_locks (day, name) values (p_day, p_name); -- 이름 바꾸기와 서로 막힌다
@@ -129,6 +151,9 @@ begin
   end if;
   if not exists (select 1 from public.bot_changes where id = p_change) then
     raise exception 'not_found';
+  end if;
+  if public.bot_compute_busy() then
+    raise exception 'compute_running'; -- begin 뒤 Drive를 옮기는 사이에 계산이 시작됨 — Edge가 Drive를 되살린다
   end if;
   select coalesce(jsonb_agg(jsonb_build_object('city_id', t.city_id, 'bid', t.bid) order by t.city_id, t.bid collate "C"), '[]'::jsonb)
     into v_t from public.bot_submission_targets(p_day, p_name) t; -- 센 링크를 지우기 전에 고른다
@@ -188,6 +213,9 @@ begin
   if public.bot_submission_too_old(v_day) then
     raise exception 'bad_request'; -- 7일 지남 — 다시 계산이 안 된다
   end if;
+  if public.bot_compute_busy() then
+    raise exception 'compute_running';
+  end if;
   delete from public.upload_rename_locks where at < now() - interval '5 minutes';
   if exists (select 1 from public.submissions where day = v_day and name = v_name)
      or exists (select 1 from public.upload_city where day = v_day and name = v_name)
@@ -219,7 +247,7 @@ do $$
 declare
   f text;
 begin
-  foreach f in array array['bot_submission_targets(date,text)', 'bot_submission_reset(date,jsonb)', 'bot_submission_too_old(date)',
+  foreach f in array array['bot_compute_busy()', 'bot_submission_targets(date,text)', 'bot_submission_reset(date,jsonb)', 'bot_submission_too_old(date)',
                            'bot_submission_plan(date,text)', 'bot_submission_begin(text,date,text)', 'bot_submission_end(date,text)',
                            'bot_submission_delete(bigint,text,date,text)', 'bot_submission_restore(bigint,text)'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);

@@ -60,7 +60,10 @@ async function rig(t: TestContext, who = '김조사') {
   const record = async (day: string, rows: unknown[], counted: unknown[]) => {
     const [{ v }] = (await pg.query(`select compute_run_start($1, 'all_done', null) as v`, [day])) as { v: string }[];
     await pg.query('select compute_record($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)', [Number(v), city, day, JSON.stringify(rows), '[]', JSON.stringify(counted)]);
+    await pg.query(`update compute_runs set status = 'ok', finished_at = now() where id = $1`, [Number(v)]); // 러너가 끝냄
   };
+  // 묶음 작업이 요청한 계산을 러너가 끝냈다고 치기(대기·도는 계산이 있으면 삭제·되돌리기가 막힌다)
+  const finishRuns = () => pg.query(`update compute_runs set status = 'ok', finished_at = now() where status in ('queued', 'running')`);
   const row = (bid: string, status: string, done_m: number, start: string | null, end: string | null = null) => ({ bid, status, done_m, done_rk4_m: 0, start, end });
   const link = (i: number, bid: string, name: string, reason = 'rst') => ({ kind: 'alley', link_idx: i, bid, name, reason });
   // ZD_9: 오래전에 끝남 · ZD_1·ZD_3: A가 앞 날 시작 · D에 who가 ZD_1을 끝내고 ZD_2를 시작 · ZD_4: D에 계산이 켠 현장 완료
@@ -81,7 +84,7 @@ async function rig(t: TestContext, who = '김조사') {
   await storage.putSmall(await storage.ensurePath(dbDir(dd, 'A')), 'link_md5.txt', 'a');
   const deps = (s: Storage = storage) => ({ db, storage: s, env: ENV, fetchFn, now: () => new Date() });
   const full = (s: Storage = storage) => makeFull(db, { submission_delete: { def: SUBMISSION_DELETE_TOOL, change: submissionKind(deps(s)) } }, () => {});
-  return { pg, db, drive, storage, dispatches, lose, drop, fail, city, who, record, row, full, deps };
+  return { pg, db, drive, storage, dispatches, lose, drop, fail, city, who, record, row, full, deps, finishRuns };
 }
 
 const q = async <T>(w: W, sql: string, p: unknown[] = []) => (await w.pg.query(sql, p)) as T[];
@@ -115,6 +118,7 @@ test('미리보기: 행·Drive 3개·바운더리·경고, 아무것도 안 바�
   assert.match(p.text, new RegExp(`${ymd(D)}_김조사_etc\\.db`));
   assert.match(p.text, /다시 계산할 바운더리 3개: ZD_1, ZD_2, ZD_4/);
   assert.ok(!/ZD_3|ZD_9/.test(p.text), '대상 밖 바운더리는 목록에 없음');
+  assert.ok(!/사람이 고친 값/.test(p.text), '사람 값 없으면 그 줄도 없음');
   assert.match(p.text, /되돌리기: 됨/);
   assert.equal(await subs(w), 1);
   assert.deepEqual(await trashed(w), [false, false, false]);
@@ -154,7 +158,10 @@ test('실행: 행 삭제, Drive 휴지통 3개, 계산 요청 1번(day=D)', asyn
 test('바운더리 되돌리기 + D 재계산 = 이 사람 몫만 빠진다', async (t) => {
   const w = await rig(t);
   const before3 = await bnd(w, 'ZD_3');
+  const stamp = async (bid: string) => (await q<{ s: unknown }>(w, `select start_auto_at as s from boundaries where city_id = $1 and bid = $2`, [w.city, bid]))[0].s;
+  const start1 = await stamp('ZD_1');
   await w.full().execute(admin, (await preview(w)).id, TG);
+  assert.deepEqual(await stamp('ZD_1'), start1, '남기는 시작일의 시각은 그대로(사람 값과 겨루는 시각)');
   // 되돌린 자동 칸: 상태·연장·D 이후 날짜만(앞 날 시작일은 그대로)
   assert.deepEqual(await bnd(w, 'ZD_1'), { ...(await bnd(w, 'ZD_1')), status_auto: '진행예정', done_m: 0, done_auto_day: null, end_auto: null, start_auto: PREV });
   assert.equal((await bnd(w, 'ZD_2')).start_auto, null);
@@ -179,7 +186,10 @@ test('사람 값(status_manual·손 시작/완료일·사람 field_done)은 그�
   await w.pg.query(`update boundaries set status_manual = '진행중', status_manual_at = now(), start_manual = $1, end_manual = $2,
                       field_done = true, field_done_by = '배준호', field_done_at = now() where city_id = $3 and bid = 'ZD_2'`, [PREV, TODAY, w.city]);
   const before = await bnd(w, 'ZD_2');
-  await w.full().execute(admin, (await preview(w)).id, TG);
+  const p = await preview(w);
+  // 알려진 한계(시각으로 겨룸 — 다시 계산이 자동 시각을 새로 찍음): 지금 이기는 사람 값이 있는 대상을 미리보기에 보인다
+  assert.match(p.text, /사람이 고친 값이 있는 바운더리 — 다시 계산 뒤 화면 값 확인 필요: ZD_2$/m);
+  await w.full().execute(admin, p.id, TG);
   const after = await bnd(w, 'ZD_2');
   assert.equal(after.status_auto, '진행예정');
   for (const k of ['status_manual', 'start_manual', 'end_manual', 'field_done', 'field_done_by'] as const) assert.equal(after[k], before[k], k);
@@ -263,6 +273,7 @@ test('되돌리기: 행 다시, untrash, 계산 요청 / 같은 날 새 제출�
   const p = await preview(w);
   await w.full().execute(admin, p.id, TG);
   await w.pg.query(`select compute_rebuild_done($1, $2, array['ZD_1','ZD_2','ZD_4'])`, [w.city, D]); // 그 사이 계산이 돌았다고 치고
+  await w.finishRuns();
   const u = await w.full().preview(admin, 'change_undo', { change_id: p.id }, 1001, TG);
   assert.match(u.text, /되돌리기/);
   assert.match(u.text, /되돌리기: 안 됨/);
@@ -279,8 +290,10 @@ test('되돌리기: 행 다시, untrash, 계산 요청 / 같은 날 새 제출�
   assert.deepEqual(await q(w, `select status from bot_changes where id = $1`, [p.id]), [{ status: 'undone' }]);
 
   // 다시 지우고, 같은 날 같은 이름이 새로 올라오면 되돌리기 거절(미리보기·실행 둘 다)
+  await w.finishRuns();
   const p2 = await preview(w);
   await w.full().execute(admin, p2.id, TG);
+  await w.finishRuns();
   const u2 = await w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG);
   await w.pg.query(`insert into submissions (day, name, state) values ($1, $2, '완료')`, [D, w.who]);
   await assert.rejects(w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG), (e: unknown) => e instanceof HttpError && e.code === 'conflict');
@@ -304,4 +317,51 @@ test('이름 바꾸기 진행 중이면 잠금으로 막힘(409)', async (t) => 
   await assert.rejects(w.db.rpc('app_upload_rename_begin', { p_actor: '배준호', p_day: D, p_old: w.who, p_new: 'A' }), (e: unknown) => e instanceof HttpError && e.code === 'conflict');
   await w.db.rpc('bot_submission_end', { p_day: D, p_name: w.who });
   assert.equal(await locks(w), 0);
+});
+
+test('148차 자동 완료(완료일 = 앞 날)·계산이 켠 현장 완료도 지운다 — 다시 계산 뒤 진행중·완료일 없음', async (t) => {
+  const w = await rig(t);
+  // who가 D에 새 바운더리를 열어 하던 ZD_5가 D에 자동 완료: done_auto_day = D, 완료일 = 마지막으로 조사한 날(PREV),
+  // 현장 완료는 트리거가 완료일(PREV) 정오로 씀 — 계산이 쓴 값 그대로
+  await w.pg.query(`insert into boundaries (city_id, bid, polygon, length_m, status_auto, status_auto_at, done_m, done_m_at,
+                      start_auto, start_auto_at, start_flag, done_auto_day, end_auto, end_auto_at, end_flag, field_done, field_done_by, field_done_at)
+                    values ($1, 'ZD_5', $2::jsonb, 1000, '완료', now(), 1000, now(), $3, now(), '자동', $4, $3, now(), '자동',
+                            true, '자동', ($3::date + time '12:00') at time zone 'Asia/Riyadh')`, [w.city, POLY, PREV, D]);
+  await w.pg.query(`insert into counted_links (city_id, kind, link_idx, bid, first_day, name, reason)
+                    values ($1, 'alley', 7, 'ZD_5', $2, $3, 'rst'), ($1, 'alley', 8, 'ZD_5', $4, $3, 'done')`, [w.city, PREV, w.who, D]);
+  await w.full().execute(admin, (await preview(w)).id, TG);
+  const after = await q<Record<string, unknown>>(w, `select status_auto, done_auto_day, end_auto, end_flag, start_auto::text, field_done, field_done_by
+                                                     from boundaries where city_id = $1 and bid = 'ZD_5'`, [w.city]);
+  assert.deepEqual(after, [{ status_auto: '진행예정', done_auto_day: null, end_auto: null, end_flag: null, start_auto: PREV, field_done: false, field_done_by: null }]);
+  assert.ok((await rebuild(w)).includes('ZD_5'));
+  // 러너의 D 계산: 엔진 force가 앞 날 링크(7)로 진행중 줄을 낸다 → 진행중, 완료일 없음
+  await w.record(D, [w.row('ZD_5', '진행중', 100, PREV)], []);
+  const [b] = await q<Record<string, unknown>>(w, `select status_auto, end_auto, public.eff_end(b)::text as eff_end, public.date_status(b) as date_status, field_done
+                                                   from boundaries b where city_id = $1 and bid = 'ZD_5'`, [w.city]);
+  assert.deepEqual(b, { status_auto: '진행중', end_auto: null, eff_end: null, date_status: '진행중', field_done: false });
+});
+
+test('계산이 대기·도는 중이면 미리보기·실행·되돌리기 모두 거절, 아무것도 안 바뀜', async (t) => {
+  const w = await rig(t);
+  const p = await preview(w); // 계산 없을 때 만든 미리보기
+  await w.pg.query(`select compute_run_start($1, 'manual', null)`, [TODAY]); // 대기 중인 계산(다른 날이어도)
+  await assert.rejects(preview(w), (e: unknown) => e instanceof HttpError && e.code === 'compute_running');
+  const out = await w.full().execute(admin, p.id, TG);
+  assert.equal(out, '실패: 계산 중입니다 — 끝난 뒤 다시 해 주세요 · 바뀐 것 없음');
+  assert.equal(await subs(w), 1);
+  assert.deepEqual(await trashed(w), [false, false, false]);
+  assert.equal((await bnd(w, 'ZD_1')).status_auto, '완료');
+  assert.deepEqual(await rebuild(w), []);
+  assert.equal(await locks(w), 0);
+  assert.equal(w.dispatches.length, 0);
+  // 되돌리기: 지운 뒤 그 계산(삭제가 요청한 것)이 아직 돌면 미리보기·SQL 모두 막힘
+  await w.finishRuns();
+  const p2 = await preview(w);
+  await w.full().execute(admin, p2.id, TG);
+  await assert.rejects(w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG), (e: unknown) => e instanceof HttpError && e.code === 'compute_running');
+  await assert.rejects(w.db.rpc('bot_submission_restore', { p_change: p2.id, p_actor: '배준호' }), (e: unknown) => e instanceof HttpError && e.code === 'compute_running');
+  assert.equal(await subs(w), 0);
+  // 3시간 넘게 멈춘 run은 죽은 러너로 보고 막지 않는다
+  await w.pg.query(`update compute_runs set requested_at = now() - interval '4 hours' where status in ('queued', 'running')`);
+  await w.full().preview(admin, 'change_undo', { change_id: p2.id }, 1001, TG);
 });
