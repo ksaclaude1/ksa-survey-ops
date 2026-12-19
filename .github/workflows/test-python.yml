@@ -5,9 +5,16 @@ name: 테스트(Python)
 # 12-16(사용자 「사용량 줄여야 돼」 — 월 무료 분 초과): 푸시·PR 자동 실행을 끔. 테스트는 PC에서 늘 돌리고, 여기선 손으로만(Actions → Run workflow).
 on:
   workflow_dispatch:
+  # 12-19: ai-fix.yml이 고친 가지(ref)를 시험할 때 부른다
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+        default: ''
 
 concurrency:
-  group: test-python-${{ github.ref }}
+  group: test-python-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -20,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
