@@ -3,25 +3,27 @@ name: AI 코드 고치기
 # 12-19(비서 코드 고치기, 설계 §6.9): 텔레그램 비서가 repository_dispatch(ai_fix: fix_id·problem·run_id)로 부른다.
 # Claude Code(헤드리스)가 고치고 → 브랜치 ai-fix/{fix_id} + PR → 시험(test-python·test-web-edge 재사용) → 결과를 텔레그램 함수로 보낸다.
 # 공개 저장소: 문제 글·Claude 대화는 로그에 찍지 않는다(파일로만). 커밋·PR 제목 = "ai-fix #N", PR 본문 = 바뀐 파일 목록만.
-# 필요한 저장소 비밀값: ANTHROPIC_API_KEY(Claude 단계에만), SUPABASE_URL·KSA_FIX_SECRET(report 단계에만). 설정 → Actions → "Allow GitHub Actions to create and approve pull requests" 켜 두기.
+# 필요한 저장소 비밀값: ANTHROPIC_API_KEY(Claude 단계에만), KSA_FIX_SECRET(collect 단계 = 요약 암호화, report 단계 = 풀기·전송), SUPABASE_URL(report 단계에만). 설정 → Actions → "Allow GitHub Actions to create and approve pull requests" 켜 두기.
 on:
   repository_dispatch:
     types: [ai_fix]
-
-concurrency:
-  group: ai-fix
-  cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  CLAUDE_CODE_VERSION: '2.0.76' # 고정 — 올릴 땐 손으로 시험 뒤에
+  CLAUDE_CODE_VERSION: '2.1.333' # 고정(claude-opus-5-5 실행 확인된 버전) — 올릴 땐 손으로 시험 뒤에
 
+# 로그 규칙: 공개 저장소는 run 단계의 env 값을 단계 머리글에 그대로 찍는다 → 문제 글·요약은 env로 넘기지 않는다
+# (문제 글은 이벤트 파일에서 스크립트가 읽고, 요약은 KSA_FIX_SECRET으로 암호화해 넘긴다).
 jobs:
   fix:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # 대기 중인 실행이 취소돼도 report(always)가 error를 보내도록 job에 건다(워크플로 전체에 걸면 취소된 실행은 report도 안 돈다)
+    concurrency:
+      group: ai-fix
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -34,7 +36,7 @@ jobs:
       base_sha: ${{ steps.collect.outputs.base_sha }}
       files: ${{ steps.collect.outputs.files }}
       has_migration: ${{ steps.collect.outputs.has_migration }}
-      summary: ${{ steps.collect.outputs.summary }}
+      summary_enc: ${{ steps.collect.outputs.summary_enc }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,12 +49,12 @@ jobs:
 
       - name: 입력 파일로 쓰기(화면에 찍지 않음)
         env:
-          FIX_ID: ${{ github.event.client_payload.fix_id }}
-          PROBLEM: ${{ github.event.client_payload.problem }}
-          RUN_ID: ${{ github.event.client_payload.run_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          # 문제 글·run_id는 env에 넣지 않고(단계 머리글에 찍힘) 이벤트 파일에서 읽는다
+          FIX_ID=$(jq -r '.client_payload.fix_id // ""' "$GITHUB_EVENT_PATH")
+          RUN_ID=$(jq -r '.client_payload.run_id // ""' "$GITHUB_EVENT_PATH")
           case "$FIX_ID" in ''|*[!0-9]*) echo "fix_id가 숫자가 아닙니다"; exit 1;; esac
           D="$RUNNER_TEMP/ai_fix"; mkdir -p "$D"
           cat > "$D/prompt.txt" <<'EOF'
@@ -65,7 +67,7 @@ jobs:
           5. 코드 주석·요약은 한국어. 운영 DB·외부 서비스는 부르지 않는다.
           6. 마지막에 저장소 맨 위 폴더에 ai_fix_summary.txt 를 쓴다 — 한국어 3~6줄(원인, 고친 곳, 시험 결과). 고칠 곳을 못 찾았거나 코드 문제가 아니면 파일을 고치지 말고 이유만 쓴다. 이 파일은 커밋되지 않는다.
           EOF
-          printf '\n문제:\n%s\n' "$PROBLEM" >> "$D/prompt.txt"
+          { printf '\n문제:\n'; jq -r '.client_payload.problem // ""' "$GITHUB_EVENT_PATH"; } >> "$D/prompt.txt"
           case "$RUN_ID" in
             ''|*[!0-9]*) ;;
             *)
@@ -82,6 +84,8 @@ jobs:
         id: claude
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        timeout-minutes: 22 # 넘으면 이 단계만 끊기고 collect가 error(시간 초과)로 보고한다
+        continue-on-error: true
         run: |
           D="$RUNNER_TEMP/ai_fix"
           set +e
@@ -89,52 +93,63 @@ jobs:
             --permission-mode acceptEdits --add-dir "$D" \
             --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(node:*)" "Bash(npm test:*)" "Bash(npx:*)" "Bash(python:*)" "Bash(python3:*)" "Bash(git diff:*)" "Bash(git status:*)" "Bash(ls:*)" \
             < "$D/prompt.txt" > "$D/claude_out.txt" 2>&1
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
-          exit 0
+          rc=$?
+          echo "$rc" > "$D/claude_rc.txt"
+          echo "Claude 종료 코드: $rc" # 안전한 사실만(출력 내용은 파일에만)
+          exit "$rc"
 
       - name: 바뀐 것 모으기 · 브랜치 · PR
         id: collect
         env:
-          FIX_ID: ${{ github.event.client_payload.fix_id }}
-          CLAUDE_RC: ${{ steps.claude.outputs.rc }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          K: ${{ secrets.KSA_FIX_SECRET }} # 요약 암호화용 — 이 단계와 report에만
         run: |
           set -eu
+          FIX_ID=$(jq -r '.client_payload.fix_id // ""' "$GITHUB_EVENT_PATH")
+          case "$FIX_ID" in ''|*[!0-9]*) echo "fix_id가 숫자가 아닙니다"; exit 1;; esac
           D="$RUNNER_TEMP/ai_fix"; SUM="$D/summary.txt"; BR="ai-fix/$FIX_ID"
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          # Claude가 체크아웃에 심은 훅·fsmonitor·외부 diff가 비밀값을 읽지 못하게 — 이 단계의 git은 모두 g()로, 저장소 스크립트는 돌리지 않는다
+          g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
           : > "$SUM"
-          if [ -f ai_fix_summary.txt ]; then head -n 6 ai_fix_summary.txt | head -c 1500 > "$SUM"; fi
+          if [ -f ai_fix_summary.txt ] && [ ! -L ai_fix_summary.txt ]; then head -n 6 ai_fix_summary.txt | head -c 1500 > "$SUM"; fi
           rm -f ai_fix_summary.txt
-          # 워크플로·docs는 내장 토큰으로 못 올린다(또 건드리면 안 됨) — 바뀌었으면 되돌리고 요약에 적는다
+          # 워크플로는 내장 토큰으로 못 올린다 — 바뀌었으면 되돌리고 요약에 적는다
           WF=0
-          if [ -n "$(git status --porcelain -- .github/workflows)" ]; then WF=1; fi
-          git checkout -q HEAD -- .github/workflows
-          git clean -fdq -- .github/workflows
+          if [ -n "$(g status --porcelain -- .github/workflows)" ]; then WF=1; fi
+          g checkout -q HEAD -- .github/workflows
+          g clean -fdq -- .github/workflows
           if [ "$WF" = 1 ]; then printf '\n※ .github/workflows 변경은 자동으로 올릴 수 없어 되돌렸습니다 — 사람이 직접 바꿔야 합니다.\n' >> "$SUM"; fi
-          if [ "$CLAUDE_RC" != 0 ]; then
-            out status error; printf '고치기(Claude) 단계가 실패했습니다. 내용은 GitHub 실행 기록에서 확인해 주세요.\n' > "$SUM"
-          elif [ -z "$(git status --porcelain)" ]; then
+          if [ "$CLAUDE_OUTCOME" != success ]; then
+            # 안전한 사실(종료 코드·HTTP 상태 숫자)만 요약에 넣는다
+            RC=$(cat "$D/claude_rc.txt" 2>/dev/null || true)
+            HTTP=$(grep -oE 'API Error: [0-9]{3}' "$D/claude_out.txt" 2>/dev/null | head -1 || true)
+            if [ -n "$RC" ]; then WHY="종료 코드 $RC${HTTP:+, $HTTP}"; else WHY="시간 초과(22분) 또는 취소"; fi
+            echo "Claude 단계 실패: $WHY"
+            out status error; printf '고치기(Claude) 단계가 실패했습니다(%s). 자세한 원인은 러너 안에서만 보이고 기록에 남지 않습니다 — 같은 문제를 다시 맡기거나 컴퓨터에서 직접 확인해 주세요.\n' "$WHY" > "$SUM"
+          elif [ -z "$(g status --porcelain)" ]; then
             out status no_change
           else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            BASE=$(git rev-parse HEAD)
-            git checkout -q -b "$BR"
-            git add -A
-            git commit -q -m "ai-fix #$FIX_ID"
-            HEAD=$(git rev-parse HEAD)
-            git -c core.quotepath=off diff --name-only "$BASE" "$HEAD" > "$D/files.txt"
+            g config user.name "github-actions[bot]"
+            g config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            BASE=$(g rev-parse HEAD)
+            g checkout -q -b "$BR"
+            g add -A
+            g commit -q -m "ai-fix #$FIX_ID"
+            HEAD=$(g rev-parse HEAD)
+            g -c core.quotepath=off diff --no-ext-diff --no-textconv --name-only "$BASE" "$HEAD" > "$D/files.txt"
             B64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
             echo "::add-mask::$B64"
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q origin "$BR" >/dev/null 2>&1
+            g -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $B64" push -q origin "$BR" >/dev/null 2>&1
             URL=$(gh pr create --repo "$REPO" --base main --head "$BR" --title "ai-fix #$FIX_ID" --body-file "$D/files.txt")
             out status changed; out pr "${URL##*/}"; out branch "$BR"; out head_sha "$HEAD"; out base_sha "$BASE"
             out files "$(jq -R . < "$D/files.txt" | jq -s -c .)"
             if grep -q '^supabase/migrations/' "$D/files.txt"; then out has_migration true; else out has_migration false; fi
           fi
-          DL="EOS_$(openssl rand -hex 8)"
-          { echo "summary<<$DL"; cat "$SUM"; echo "$DL"; } >> "$GITHUB_OUTPUT"
+          # 요약은 암호화해서만 넘긴다(job output·env 값은 공개 로그에 보임) — report가 같은 KSA_FIX_SECRET으로 푼다
+          out summary_enc "$(openssl enc -aes-256-cbc -pbkdf2 -salt -a -A -pass env:K < "$SUM")"
 
   tests_py:
     needs: fix
@@ -167,13 +182,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: 요약 파일로 쓰기
-        env:
-          SUMMARY: ${{ needs.fix.outputs.summary }}
-        run: printf '%s' "$SUMMARY" > "$RUNNER_TEMP/summary.txt"
       - name: 결과를 텔레그램 함수로 보내기
         env:
           FIX_ID: ${{ github.event.client_payload.fix_id }}
+          SUMMARY_ENC: ${{ needs.fix.outputs.summary_enc }} # 암호문(KSA_FIX_SECRET) — 평문 요약은 env·로그에 없다
           STATUS: ${{ needs.fix.outputs.status }}
           PR: ${{ needs.fix.outputs.pr }}
           BRANCH: ${{ needs.fix.outputs.branch }}
@@ -185,4 +197,8 @@ jobs:
           SUMMARY_FILE: ${{ runner.temp }}/summary.txt
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           KSA_FIX_SECRET: ${{ secrets.KSA_FIX_SECRET }}
-        run: node scripts/ai_fix_report.mjs
+        run: |
+          if [ -n "$SUMMARY_ENC" ]; then
+            printf '%s' "$SUMMARY_ENC" | openssl enc -d -aes-256-cbc -pbkdf2 -a -A -pass env:KSA_FIX_SECRET > "$SUMMARY_FILE" 2>/dev/null || : > "$SUMMARY_FILE"
+          fi
+          node scripts/ai_fix_report.mjs
