@@ -40,8 +40,8 @@ test('12-16 bot_users: 관리자만 · 번호 정리 · 명령은 관리자만 �
   assert.equal((await call(admin, { action: 'bot_users_set', rows: [{ name: '배준호', tg_id: '12' }] })).status, 400);
   assert.equal((await call(admin, { action: 'bot_users_set', rows: [{ name: '없는사람', tg_id: '501234500' }] })).status, 400);
 
-  assert.deepEqual((await byTg('501234567')).v, { name: '조사자', is_admin: false, can_command: false });
-  assert.deepEqual((await byTg('821012345')).v, { name: '배준호', is_admin: true, can_command: true });
+  assert.deepEqual((await byTg('501234567')).v, { name: '조사자', is_admin: false, can_command: false, full_control: false });
+  assert.deepEqual((await byTg('821012345')).v, { name: '배준호', is_admin: true, can_command: true, full_control: false });
   assert.equal((await byTg('000000000')).v, null);
   await call(admin, { action: 'bot_users_set', rows: [{ ...s, can_command: false, enabled: false }] });
   assert.equal((await byTg('501234567')).v, null); // 꺼 두면 답하지 않는다
