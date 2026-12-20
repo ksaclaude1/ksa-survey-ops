@@ -296,7 +296,7 @@ export function makeHandler(
           if (!action) throw new HttpError(400, 'bad_request');
           // 허용 목록을 통과한 Origin만 넘긴다(assets.ts의 asset_sessions → startUpload) — 목록 밖/없음은 null.
           const origin = allowedOrigin(env, req.headers.get('Origin'));
-          const out = await action({ db, name, now: now(), storage, env, origin, fetchFn, log }, body);
+          const out = await action({ db, name, now: now(), storage, env, origin, fetchFn, log, defer }, body);
           afterAction(db, fetchFn, log, defer, hookOpts, body.action as string, body, out); // 웹훅 — 응답을 기다리게 하지 않는다
           if (BOT_FLUSH.has(body.action as string)) defer(flushBot(db, env, fetchFn, log)); // 12-16 텔레그램 진행·완료 알림
           // 12-17 저장소 이전 1단계: PC·웹에 내준 '받을 양'을 날마다 센다(옮기면 Supabase 전송량이 될 양). 응답·업무에는 영향 없음.

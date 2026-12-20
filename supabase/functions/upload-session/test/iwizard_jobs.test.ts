@@ -29,7 +29,9 @@ async function setup(t: TestContext) {
     }
     return pg.fetch(url, init);
   };
-  const handler = makeHandler(e, fetchFn, () => NOW, quiet);
+  const deferred: Promise<unknown>[] = []; // 12-20: 응답 뒤 일(iWizard 로그 Drive 저장 등)을 시험이 기다릴 수 있게
+  const handler = makeHandler(e, fetchFn, () => NOW, quiet, { defer: (p) => void deferred.push(p) });
+  const settle = () => Promise.all(deferred.splice(0));
   const admin = await tokenFor(e, '배준호', eA);
   const surveyor = await tokenFor(e, '조사자', eS);
   const call = async (token: string, body: unknown) => {
@@ -39,8 +41,49 @@ async function setup(t: TestContext) {
   await call(admin, { action: 'me' });
   await call(surveyor, { action: 'me' });
   await pg.query(`insert into submissions(day, name, state) values ('${DAY}', '조사자', '완료')`);
-  return { call, admin, surveyor, pg, dispatches };
+  return { call, admin, surveyor, pg, dispatches, drive, settle };
 }
+
+test('12-20 iWizard 로그 Drive 저장: 끝나면 조사DB/iWizard_로그/{날짜}에 txt(실패는 오류·자세히도) · 실행기 응답은 {}', async (t) => {
+  const { call, admin, pg, drive, settle } = await setup(t);
+  const fileNamed = (name: string) => [...drive.files.values()].find((f) => f.name === name);
+  const pathOf = (id: string): string[] => {
+    const f = drive.files.get(id);
+    return f ? [...pathOf(f.parent), f.name] : [];
+  };
+  const id = (await call(admin, { action: 'iwizard_request', day: DAY, names: ['조사자'] })).body;
+  const c = (await call(admin, { action: 'iwizard_claim', worker_id: 'w' })).body.job;
+  assert.deepEqual((await call(admin, { action: 'iwizard_update', id, claim_token: c.claim_token, stage: 'uploading', log: '끝 150줄' })).body, {});
+  await settle();
+  assert.equal([...drive.files.values()].some((f) => f.name.startsWith('iwizard_')), false); // 중간 단계는 저장 안 함
+  const r = await call(admin, { action: 'iwizard_update', id, claim_token: c.claim_token, stage: 'failed', error: '로그인 실패', detail: '[오류 창] 인증 실패', full_log: 'ERROR 줄' });
+  assert.deepEqual([r.status, r.body], [200, {}]); // 로그를 실행기로 되돌려 보내지 않는다
+  await settle();
+  const f = fileNamed(`iwizard_${id}_20261127_실패.txt`);
+  assert.ok(f, 'Drive에 실패 로그 없음');
+  assert.deepEqual(pathOf(f.parent).slice(-4), ['KSA_조사관리', '조사DB', 'iWizard_로그', '20261127']);
+  assert.match(f.content!, /^iWizard 요청 \d+번 · 2026-11-27 · 조사자\n결과: 실패\n저장: 2026-11-28 12:00 \(리야드\)\n\n\[오류\]\n로그인 실패\n\n\[오류 자세히 — 오류 창·실행기 기록\]\n\[오류 창\] 인증 실패\n\n\[iWizard 로그\]\nERROR 줄$/);
+
+  // 완료: 오류 칸 없이 로그만(full_log 없으면 마지막 실시간 로그)
+  const id2 = (await call(admin, { action: 'iwizard_request', day: DAY, names: ['조사자'] })).body;
+  const c2 = (await call(admin, { action: 'iwizard_claim', worker_id: 'w' })).body.job;
+  await call(admin, { action: 'iwizard_update', id: id2, claim_token: c2.claim_token, stage: 'extracting', log: '실시간 끝' });
+  await call(admin, { action: 'iwizard_update', id: id2, claim_token: c2.claim_token, stage: 'done' });
+  await settle();
+  assert.match(fileNamed(`iwizard_${id2}_20261127_완료.txt`)!.content!, /결과: 완료\n저장: .*\n\n\[iWizard 로그\]\n실시간 끝$/);
+
+  // Drive가 막혀도 보고는 성공 · 문제 기록에 남긴다
+  const id3 = (await call(admin, { action: 'iwizard_request', day: DAY, names: ['조사자'] })).body;
+  const c3 = (await call(admin, { action: 'iwizard_claim', worker_id: 'w' })).body.job;
+  drive.quota = true;
+  assert.equal((await call(admin, { action: 'iwizard_update', id: id3, claim_token: c3.claim_token, stage: 'done', full_log: 'x' })).status, 200);
+  await settle();
+  drive.quota = false;
+  assert.equal(fileNamed(`iwizard_${id3}_20261127_완료.txt`), undefined);
+  const errs = (await pg.query(`select message from app_errors where place = 'iWizard 로그 Drive 저장'`)) as { message: string }[];
+  assert.equal(errs.length, 1);
+  assert.match(errs[0].message, new RegExp(`요청 ${id3}번 로그를 Drive에 저장하지 못했습니다`));
+});
 
 test('178차 iwizard_etc_merge: 조사DB·영상조사DB에 둘 다 있는 이름만 러너로 · 선점 토큰·겹침 없으면 거절', async (t) => {
   const { call, admin, surveyor, pg, dispatches } = await setup(t);

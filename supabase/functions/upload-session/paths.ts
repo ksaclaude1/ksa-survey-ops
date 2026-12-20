@@ -23,6 +23,12 @@ export function shpDayDir(day: string): string[] {
   return [ROOT, '조사DB', 'shp', day];
 }
 
+// 12-20 사용자 「iwizard 완료 로그 클라우드에 저장」: 요청이 끝날 때(완료·실패·확인 필요) 로그 txt — day = YYYY-MM-DD → 폴더 YYYYMMDD.
+// 날짜 모양이 아닌 이름이라 조사DB 날짜 폴더를 훑는 곳(정리·계산·이름 바꾸기)은 건드리지 않는다(shp와 같음).
+export function iwizardLogDir(day: string): string[] {
+  return [ROOT, '조사DB', 'iWizard_로그', day.replaceAll('-', '')];
+}
+
 // 계산용 rst — 엔진이 읽는 곳. 7일 지난 날짜 폴더는 sessions가 지운다(session.ts removeOldRstDays).
 export function rstRoot(): string[] {
   return [ROOT, '계산용', 'rst'];

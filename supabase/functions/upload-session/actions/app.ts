@@ -16,10 +16,13 @@ import { sheetIdArg, sheetTabs, sheetValues, tabArg } from './sheets.ts';
 import { assignInstruct } from './assign_ai.ts';
 import { workScheduleSet } from './work_schedule.ts';
 import { syncVideoSheet } from '../video_sheet.ts';
+import { isIwizardEnd, saveIwizardLog } from '../iwizard_log.ts';
 
 // origin = 허용된 CORS Origin(handler.ts의 allowedOrigin 결과) — asset_sessions가 startUpload에 넘긴다.
 // fetchFn·log = 계산 요청 dispatch(compute.ts)용.
-export type AppCtx = { db: Db; name: string; now: Date; storage: Storage; env: Env; origin: string | null; fetchFn: FetchFn; log: Logger };
+// defer = 응답 뒤에 할 일(handler — Edge waitUntil). 없으면(직접 부르는 시험) 기다리지 않고 흘려보낸다.
+export type AppCtx = { db: Db; name: string; now: Date; storage: Storage; env: Env; origin: string | null; fetchFn: FetchFn; log: Logger;
+  defer?: (p: Promise<unknown>) => void };
 
 function cityIdArg(x: unknown): number | null {
   if (x === undefined) return null;
@@ -895,7 +898,7 @@ export const APP_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkn
     if (typeof w !== 'string' || !w.trim() || w.length > 100) throw new HttpError(400, 'bad_request');
     return { job: await ctx.db.rpc('app_iwizard_claim', { p_actor: ctx.name, p_worker: w.trim() }) };
   },
-  iwizard_update(ctx, body) {
+  async iwizard_update(ctx, body) {
     const { id, claim_token: token, stage, error, detail, log } = body;
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'bad_request');
     if (typeof token !== 'string' || !/^[0-9a-f-]{36}$/i.test(token)) throw new HttpError(400, 'bad_request');
@@ -910,7 +913,10 @@ export const APP_ACTIONS: Record<string, (ctx: AppCtx, body: Record<string, unkn
     if (detail != null) args.p_detail = detail.slice(0, 20000);
     if (log != null) args.p_log = log.slice(0, 20000); // 12-15 실행기 v14: 작업 중 로그(업로더 [iWizard 실시간 로그])
     if (full != null) args.p_full = full.slice(0, 500000); // 없으면 안 보낸다(옛 실행기·마이그레이션 전 DB와도 맞게)
-    return ctx.db.rpc('app_iwizard_update', args);
+    const end = await ctx.db.rpc<unknown>('app_iwizard_update', args);
+    // 12-20: 끝난 단계면(20261220000300 — 전이면 {}) 로그를 Drive iWizard_로그에 응답 뒤 저장. 실행기에는 {}만(로그를 되돌려 보내지 않게)
+    if (isIwizardEnd(end)) (ctx.defer ?? (() => {}))(saveIwizardLog(ctx.storage, ctx.db, end, ctx.now));
+    return {};
   },
   // 12-15 실행기 v14: 살아 있음(요청을 기다리는 동안에도 — 지금 하는 일 state). 관리자만(SQL).
   iwizard_ping(ctx, body) {

@@ -53,9 +53,17 @@ test('12-16 iWizard·N1 단계·결과 알림 → 텔레그램', async (t) => {
 
   // 실패 + 오류
   const iw2 = (await one(`insert into iwizard_requests (actor, day, names, status, stage) values ('배준호', '2026-12-15', '{가}', 'claimed', 'uploading') returning id`)).id;
-  await pg.query(`update iwizard_requests set status = 'needs_review', error = 'uploading 단계에서 멈췄습니다' where id = ${iw2}`);
+  // 12-20 「에러 로그도 보내」: 파일 = 오류 + 오류 자세히(오류 창·실행기 기록) + iWizard 로그, 그다음 결과 글
+  await pg.query(`update iwizard_requests set status = 'needs_review', error = 'uploading 단계에서 멈췄습니다', detail = '[오류 창] 인증 실패', live_log = 'L1' where id = ${iw2}`);
   out = await flush();
-  assert.match(out[0][1], /⚠ 확인이 필요합니다[\s\S]*오류: uploading 단계에서 멈췄습니다/);
+  assert.equal(out.length, 2);
+  assert.match(out[0][1], /^FILE iwizard_\d+_20261215_error_log\.txt\|iWizard 요청 \d+번 · 2026-12-15 · 가 — 오류 내용 \+ 전체 로그\|\[오류\]\nuploading 단계에서 멈췄습니다\n\n\[오류 자세히 — 오류 창·실행기 기록\]\n\[오류 창\] 인증 실패\n\n\[iWizard 로그\]\nL1$/);
+  assert.match(out[1][1], /⚠ 확인이 필요합니다[\s\S]*오류: uploading 단계에서 멈췄습니다\n오류 내용·전체 로그는 위 파일에 있습니다\.$/);
+  // 로그·자세히가 없어도 실패면 오류만 담은 파일
+  const iw4 = (await one(`insert into iwizard_requests (actor, day, names, status, stage) values ('배준호', '2026-12-14', '{가}', 'claimed', 'downloading') returning id`)).id;
+  await pg.query(`update iwizard_requests set status = 'failed', error = '받기 실패' where id = ${iw4}`);
+  out = await flush();
+  assert.match(out[0][1], /^FILE iwizard_\d+_20261214_error_log\.txt\|.*\|\[오류\]\n받기 실패\n\n\[오류 자세히 — 오류 창·실행기 기록\]\n\(없음\)\n\n\[iWizard 로그\]\n\(없음\)$/);
 
   // 텔레그램 등록 안 한 사람의 요청 = 안 보냄
   const iw3 = (await one(`insert into iwizard_requests (actor, day, names, status) values ('김관리', '2026-12-15', '{나}', 'pending') returning id`)).id;
