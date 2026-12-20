@@ -197,7 +197,8 @@ test('overview_dashboard_fallback: 새 함수가 없으면 옛 app_overview·app
     const d = await call(admin, { action: 'dashboard', city_id: a, polygons });
     assert.deepEqual([d.status, d.body], [200, { ...dash, notice_latest: null, video_done: [], // 155차
       holidays_default: dash.holidays, holidays_city: null, // 12-13 도시 휴무(따로 없으면 기본)
-      members: [], surveyors_all: dash.surveyors }]); // 12-17 도시별 투입 조사자(명단 없음 = 전원)
+      members: [], surveyors_all: dash.surveyors, // 12-17 도시별 투입 조사자(명단 없음 = 전원)
+      last_upload: null }]); // 12-20 이 도시에 DB가 올라온 마지막 날(없음)
   }
   await pg.query("create function app_overview_rev(p_actor text, p_polygons boolean default true) returns jsonb language plpgsql as $$ begin raise exception 'boom'; end $$");
   assert.equal((await call(surveyor, { action: 'overview', polygons: false })).status, 500);

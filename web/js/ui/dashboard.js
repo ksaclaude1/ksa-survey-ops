@@ -363,11 +363,14 @@ export function videoOnlyNames(view) {
   return [...new Set(view.video_done ?? [])].filter((n) => !shown.has(n)).sort();
 }
 
-/** 12-17: 제출 줄의 끝 날 — 진행률 100.0%인 도시는 마지막으로 조사한 날(daily 가장 늦은 날), 아니면 오늘. */
+/** 12-17: 제출 줄이 처음 보여 줄 날 — 진행률 100.0%인 도시는 마지막으로 조사한 날(daily 가장 늦은 날), 아니면 오늘.
+ * 12-20 사용자 「100%라도 db 올라오면 새로운 날짜 보여줘」: 그 뒤 DB가 올라온 날(서버 last_upload — 영상조사DB만 올린 날도)과
+ * 오늘 제출 줄에 올라온 것(완료 제출·영상 완료)도 센다. */
 export function stopDay(dash) {
   const { done_m, total_m } = combinedKpi(dash.boundaries.filter((b) => b.kind !== 'main'), dash.boundaries.filter((b) => b.kind === 'main'), dash.total_m, dash.total_src);
   if (pct(done_m, total_m) !== '100.0%') return dash.today;
-  const last = (dash.daily ?? []).reduce((m, d) => (d.day > m ? d.day : m), '');
+  if ((dash.video_done ?? []).length || (dash.submissions ?? []).some((s) => s.state === '완료')) return dash.today;
+  const last = [...(dash.daily ?? []).map((d) => d.day), dash.last_upload ?? ''].reduce((m, d) => (d > m ? d : m), '');
   return last && last < dash.today ? last : dash.today;
 }
 
@@ -380,19 +383,20 @@ function todaySection(dash, handlers) {
   input.type = 'date';
   input.id = 'sub-date';
   input.min = FIRST_DAY;
-  // 12-17 「100%인 도시는 마지막 날짜에 멈춰있게」: 끝(top) = 오늘, 다 끝난 도시는 마지막 조사한 날
-  const top = stopDay(dash);
+  // 12-17 「100%인 도시는 마지막 날짜에 멈춰있게」: 처음 보이는 날(home) = stopDay. 12-20: 끝(top)은 늘 오늘 — ▶로 그 뒤 날도 넘겨 본다.
+  const top = dash.today;
+  const home = stopDay(dash);
   input.max = top;
   input.setAttribute('aria-label', '제출 날짜 고르기');
-  const cur = () => (subDay && subDay < top ? subDay : top);
+  const cur = () => (subDay && subDay <= top ? subDay : home);
   const pick = (d) => {
-    subDay = !d || d >= top ? null : d;
+    subDay = !d || d === home ? null : d > top ? top : d;
     input.value = cur();
     paint();
   };
   input.addEventListener('change', () => {
     if (input.value && !pickableDay(input.value, top)) return; // 아직 치는 중
-    subDay = !input.value || input.value >= top ? null : input.value;
+    subDay = !input.value || input.value === home ? null : input.value;
     paint();
   });
   const prev = button('이전 날', () => pick(shiftDay(cur(), -1)), 'btn sm');

@@ -323,6 +323,13 @@ test('12-17 stopDay: 100.0%인 도시는 마지막 조사한 날에 멈춤, 아�
   assert.equal(stopDay(d('완료')), '2026-12-12');
   assert.equal(stopDay(d('진행중')), '2026-12-17');
   assert.equal(stopDay({ ...d('완료'), daily: [] }), '2026-12-17');
+  // 12-20 「100%라도 db 올라오면 새로운 날짜」: 서버 last_upload(영상만 올린 날도)·오늘 올라온 것
+  assert.equal(stopDay({ ...d('완료'), last_upload: '2026-12-15' }), '2026-12-15');
+  assert.equal(stopDay({ ...d('완료'), last_upload: '2026-12-11' }), '2026-12-12'); // daily가 더 늦으면 daily
+  assert.equal(stopDay({ ...d('완료'), last_upload: null }), '2026-12-12'); // 옛 서버
+  assert.equal(stopDay({ ...d('완료'), video_done: ['영상A'] }), '2026-12-17');
+  assert.equal(stopDay({ ...d('완료'), submissions: [{ name: 'A', state: '완료' }] }), '2026-12-17');
+  assert.equal(stopDay({ ...d('완료'), submissions: [{ name: 'A', state: '없음' }] }), '2026-12-12'); // 조사 없음은 DB 아님
 });
 
 test('12-17 dayView: 새 서버가 준 그 도시 사람(surveyors)을 그대로', () => {

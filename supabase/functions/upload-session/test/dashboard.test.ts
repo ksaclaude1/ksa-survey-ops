@@ -220,7 +220,7 @@ test('dashboard_light_equals_full: 가벼운 응답 = 전체 응답 - 폴리곤,
   );
   await pg.query("insert into daily_done (city_id, day, name, done_m, done_boundaries) values ($1, '2026-11-02', '조사자', 40, 1)", [cityId]);
   await pg.query("update settings set value = '\"17:30\"' where key = 'deadline'");
-  await pg.query("insert into video_uploads (day, name) values ('2026-11-03', '조사자')"); // 155차 video_done도 비어 있지 않게
+  await pg.query("insert into video_uploads (day, name, city_id) values ('2026-11-03', '조사자', $1)", [cityId]); // 155차 video_done·12-20 last_upload도 비어 있지 않게
   await pg.query(`update cities set holidays = '{"weekly": [5], "dates": []}' where id = $1`, [cityId]); // 12-13 holidays_city도
   await pg.query("insert into city_members (city_id, name, kind) values ($1, '조사자', 'field')", [cityId]); // 12-17 members도
 

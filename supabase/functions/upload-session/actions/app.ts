@@ -827,11 +827,12 @@ async function withMembers(ctx: AppCtx, res: unknown): Promise<unknown> {
 async function withCityDay(ctx: AppCtx, cityId: unknown, day: string, res: unknown): Promise<unknown> {
   const r = res as Record<string, unknown> | null;
   if (!r || typeof r !== 'object' || typeof cityId !== 'number') return res;
-  const cd = await ctx.db.rpc<{ surveyors: string[]; video_done: string[] }>('city_day', { p_city: cityId, p_day: day }).catch(() => null);
+  const cd = await ctx.db.rpc<{ surveyors: string[]; video_done: string[]; last_upload?: string | null }>('city_day', { p_city: cityId, p_day: day }).catch(() => null);
   if (!cd || !Array.isArray(cd.surveyors)) return res;
   const shown = new Set(cd.surveyors);
   const subs = Array.isArray(r.submissions) ? (r.submissions as { name: string }[]).filter((s) => shown.has(s.name)) : r.submissions;
-  return { ...r, surveyors: cd.surveyors, submissions: subs, video_done: cd.video_done };
+  // 12-20: last_upload = 이 도시에 DB가 올라온 마지막 날(20261220000200 전이면 null) — 100% 도시 제출 줄이 그 날까지 보이게
+  return { ...r, surveyors: cd.surveyors, submissions: subs, video_done: cd.video_done, last_upload: typeof cd.last_upload === 'string' ? cd.last_upload : null };
 }
 
 function memberKindArg(x: unknown): 'field' | 'video' {

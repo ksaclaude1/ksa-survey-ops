@@ -63,13 +63,23 @@ test('12-17 upload_city_auto·city_day·submissions_for city_id·영상 도시',
   assert.deepEqual((await day(jeddah)).video_done, ['영상A', '옛영상']);
   assert.deepEqual((await day(riyadh)).video_done, []); // 리야드는 명단이 있어 명단 밖 옛 기록은 안 보임
 
+  // 12-20 last_upload: 그 도시에 DB가 올라온 마지막 날 — 영상(고른 도시) · 조사DB(완료 + 그날 upload_city). '없음'·도시 없는 영상은 안 셈
+  const last = async (city: number) => ((await pg.query("select city_day($1, '2026-11-05') ->> 'last_upload' as d", [city])) as { d: string | null }[])[0].d;
+  assert.equal(await last(jeddah), '2026-11-05');
+  assert.equal(await last(riyadh), null);
+  await pg.query("insert into upload_city (name, day, city_id) values ('배준호', '2026-11-03', $1), ('배준호', '2026-11-04', $1)", [riyadh]);
+  await pg.query("insert into submissions (day, name, state, rst_files) values ('2026-11-03', '배준호', '완료', 1), ('2026-11-04', '배준호', '없음', 0)");
+  assert.equal(await last(riyadh), '2026-11-03');
+
   // 대시보드·지난 날 제출: 그 도시 사람의 제출만
   await pg.query("insert into submissions (day, name, state, rst_files) values ('2026-11-05', '말릭1', '완료', 1), ('2026-11-04', '말릭1', '완료', 1)");
   const dj = (await call({ action: 'dashboard', city_id: jeddah, polygons: false })).body;
   assert.deepEqual(dj.surveyors, ['김봉근', '말릭1']);
   assert.deepEqual(dj.submissions.map((s: any) => s.name), ['말릭1']);
+  assert.equal(dj.last_upload, '2026-11-05');
   const dr = (await call({ action: 'dashboard', city_id: riyadh, polygons: false })).body;
   assert.deepEqual(dr.submissions, []);
+  assert.equal(dr.last_upload, '2026-11-03');
   const past = (await call({ action: 'submissions_for', day: '2026-11-04', city_id: jeddah })).body;
   assert.deepEqual(past.submissions.map((s: any) => s.name), ['말릭1']); // 11-04는 기록 없음 → 마지막(11-05 이후는 안 봄)… 어디서도 안 함 = 모든 도시
   assert.deepEqual((await call({ action: 'submissions_for', day: '2026-11-04' })).body.surveyors, undefined); // city_id 없으면 예전 그대로
