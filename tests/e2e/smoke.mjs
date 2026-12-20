@@ -212,8 +212,11 @@ scenario('submission_labels_only_done_or_not', async (page) => {
   await resetSubmission(page.request, '배준호'); // 이 시나리오는 미완료 배지가 있어야 한다
   await login(page, '배준호', '0000');
   const today = page.locator('.today');
-  await today.locator('.pill.wait', { hasText: '배준호' }).getByText('미완료', { exact: true }).waitFor();
-  await today.locator('.pill.ok', { hasText: '김봉근' }).getByText('완료', { exact: true }).waitFor();
+  // 12-20 네 칸: 완료·미완료는 칸이 말한다(배지에 글자 없음)
+  await today.getByRole('group', { name: '조사 미완료', exact: true }).locator('.pill.wait', { hasText: '배준호' }).waitFor();
+  await today.getByRole('group', { name: '조사 완료', exact: true }).locator('.pill.ok', { hasText: '김봉근' }).waitFor();
+  assert.equal(await today.locator('.pill', { hasText: /완료/ }).count(), 0);
+  await today.getByRole('group', { name: '영상 조사 완료', exact: true }).waitFor();
   await today.locator('.pill.ok', { hasText: '이광수' }).getByText('rst 없음').waitFor(); // rst_files=0 경고
   assert.equal(await today.locator('.pill', { hasText: /\d/ }).count(), 0); // 배지에 개수 없음(관리자 'n명 남음'은 별개)
 });
@@ -10972,7 +10975,7 @@ scenario('b101_past_day_submissions_and_people_as_of', async (page) => {
     await today.waitFor();
     await today.getByRole('button', { name: '이전 날' }).click();
     await today.locator('.lab', { hasText: /^제출 \(/ }).waitFor();
-    await today.locator('.pill', { hasText: '김봉근' }).filter({ hasText: '완료' }).waitFor();
+    await today.getByRole('group', { name: '조사 완료', exact: true }).locator('.pill', { hasText: '김봉근' }).waitFor();
     // 102차: 배지는 제목·날짜 밑 줄, 지난 날도 고르기 배지 + [내려받기]만(올리기 줄 없음), 대화상자 날짜 = 그 날
     const [navBox, pillsBox] = await Promise.all([today.locator('.sub-nav').boundingBox(), today.locator('.sub-pills').boundingBox()]);
     assert.ok(pillsBox.y >= navBox.y + navBox.height - 1, `배지가 날짜 줄 밑이 아님(${pillsBox.y} / ${navBox.y})`);

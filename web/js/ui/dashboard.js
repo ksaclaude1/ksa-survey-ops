@@ -79,20 +79,32 @@ function pickDoneDay(day) {
   input.dispatchEvent(new Event('change'));
 }
 
-/** 오늘 제출 줄의 조사자 한 명 배지. submission 없으면 미완료(R6: 없음도 '완료'로 표시). 94차: 제출이 없고 오늘 투입 계획표에 칸이
- * 없으면(noPlan) [오늘 조사 없음]과 같게 — 완료 쪽 배지에 '계획 없음'. 그래도 올렸으면 제출이 이긴다. */
-function submissionPill(name, submission, noPlan = false, video = false) {
-  const done = submission != null;
-  // 156차(사용자 「영상 완료 되면 계획 없음은 빼고 활성화도 시켜줘. 자동으로」): 영상조사DB를 올렸으면 제출이 없어도 완료 쪽(초록) —
-  // '계획 없음'·'미완료' 글자 없이 「영상 완료」만.
-  const pill = el('span', `pill ${done || noPlan || video ? 'ok' : 'wait'}${!done && noPlan && !video ? ' no-plan' : ''}`);
-  pill.append(document.createTextNode(`${name} `));
-  if (done || !video) pill.append(el('small', null, done ? '완료' : noPlan ? '계획 없음' : '미완료'));
-  if (done && submission.state === '완료' && submission.rst_files === 0) {
-    pill.append(el('span', 'rst-warn', ' rst 없음'));
-  }
-  if (video) pill.append(el('small', 'pill-video', done ? ' 영상 완료' : '영상 완료')); // 155차: 그날 영상조사DB를 올림
+/** 제출 칸의 이름표 하나. 완료·미완료는 칸(왼쪽·오른쪽)이 말하므로 글자 없이 칩 색만(ok = 초록 칩, 아니면 점선).
+ * 94차 계획 없음은 완료 칸에 작은 「계획 없음」, rst 없는 완료 제출은 「rst 없음」 경고. */
+function namePill(name, ok, submission = null, noPlan = false) {
+  const pill = el('span', `pill ${ok ? 'ok' : 'wait'}${noPlan ? ' no-plan' : ''}`);
+  pill.append(document.createTextNode(name));
+  if (noPlan) pill.append(el('small', null, '계획 없음'));
+  if (submission?.state === '완료' && submission.rst_files === 0) pill.append(el('span', 'rst-warn', 'rst 없음'));
   return pill;
+}
+
+/** 12-20 사용자 「영상 완료랑 그냥 완료 구분 · 완료랑 미완료 구분 — 위: 조사, 아래: 영상 조사 / 좌: 완료, 우: 미완료」: 네 칸에 들어갈 이름.
+ * 조사 완료 = 제출(완료·없음 — R6) 또는 94차 계획 없음. 156차: 제출 없이 영상조사DB만 올린 사람은 조사 줄에 안 넣는다(영상 칸에만).
+ * 영상 완료 = 그날 영상조사DB를 올린 이름 전부(178차 명단 밖 이름도). 영상 미완료 = 도시 설정 「영상 조사」 명단에서 아직 안 올린 사람. */
+export function submissionGrid(view) {
+  const subs = new Set(view.submissions.map((s) => s.name));
+  const noPlan = new Set(view.no_plan ?? []);
+  const videoDone = [...new Set(view.video_done ?? [])].sort();
+  const vd = new Set(videoDone);
+  const surveyDone = [];
+  const surveyWait = [];
+  for (const name of view.surveyors) {
+    if (subs.has(name) || (noPlan.has(name) && !vd.has(name))) surveyDone.push(name);
+    else if (!vd.has(name)) surveyWait.push(name);
+  }
+  const videoWait = (view.members ?? []).filter((m) => m.kind === 'video' && !vd.has(m.name)).map((m) => m.name);
+  return { surveyDone, surveyWait, videoDone, videoWait };
 }
 
 /** 오늘 아직 안 낸 조사자 — 완료·없음 제출이 없고, 94차: 오늘 계획 없음(dash.no_plan)도, 156차: 영상조사DB를 올린 사람(video_done)도 아닌 사람. */
@@ -342,25 +354,30 @@ export function dayView(dash, sub, day) {
   return { ...dash, today: day, submissions: sub.submissions, no_plan: sub.no_plan ?? [], surveyors, video_done: sub.video_done ?? [] };
 }
 
-/** 101차: 제출 줄 배지들. 102차(사용자 「다른 날 db도 다운 받을 수 있게」): 지난 날도 고르기 배지(69차). view = dayView. */
-function submissionPills(view) {
+/** 101차: 제출 줄 — 12-20 네 칸(submissionGrid). 102차: 지난 날도 고르기 배지(69차). view = dayView. */
+function submissionBoard(view) {
+  const g = submissionGrid(view);
   const byName = new Map(view.submissions.map((s) => [s.name, s]));
-  // 69차: [조사DB 내려받기]가 보이는 사람(= ETC가 보이는 사람)에겐 배지가 고르기 버튼
+  const noPlan = new Set(view.no_plan ?? []);
+  // 69차: [조사DB 내려받기]가 보이는 사람(= ETC가 보이는 사람)에겐 조사 줄 배지가 고르기 버튼
   const pickable = surveyorTarget(view) != null;
-  const noPlan = new Set(view.no_plan ?? []); // 94차
-  const video = new Set(view.video_done ?? []); // 155차
-  const pills = view.surveyors.map((name) => {
-    const pill = submissionPill(name, byName.get(name), noPlan.has(name), video.has(name));
+  const survey = (name, ok) => {
+    const pill = namePill(name, ok, byName.get(name), ok && !byName.has(name) && noPlan.has(name));
     return pickable ? pickablePill(view, name, pill) : pill;
-  });
-  // 178차(사용자 「조사자 아닌 사람이 영상조사DB 올리면 … 영상 완료됐다는 걸 어디서 볼 수 있었으면」): 명단 밖 이름은 끝에 「영상 완료」만
-  return [...pills, ...videoOnlyNames(view).map((name) => submissionPill(name, byName.get(name), false, true))];
-}
-
-/** 그날 영상조사DB를 올렸는데 조사자 명단(배지 줄)에 없는 이름 — 가나다순. */
-export function videoOnlyNames(view) {
-  const shown = new Set(view.surveyors);
-  return [...new Set(view.video_done ?? [])].filter((n) => !shown.has(n)).sort();
+  };
+  const video = (name, ok) => namePill(name, ok);
+  const cell = (label, names, make, ok) => {
+    const c = el('div', `sub-cell ${ok ? 'done' : 'wait'}`);
+    c.setAttribute('role', 'group');
+    c.setAttribute('aria-label', label);
+    c.append(...(names.length ? names.map((n) => make(n, ok)) : [el('span', 'sub-empty', '–')]));
+    return c;
+  };
+  const board = el('div', 'sub-board');
+  board.append(el('span', 'sub-corner'), el('span', 'sub-head done', '완료'), el('span', 'sub-head wait', '미완료'),
+    el('span', 'sub-row', '조사'), cell('조사 완료', g.surveyDone, survey, true), cell('조사 미완료', g.surveyWait, survey, false),
+    el('span', 'sub-row', '영상 조사'), cell('영상 조사 완료', g.videoDone, video, true), cell('영상 조사 미완료', g.videoWait, video, false));
+  return board;
 }
 
 /** 12-17: 제출 줄이 처음 보여 줄 날 — 진행률 100.0%인 도시는 마지막으로 조사한 날(daily 가장 늦은 날), 아니면 오늘.
@@ -465,7 +482,7 @@ function todaySection(dash, handlers) {
     next.disabled = day >= top;
     if (isToday) {
       showDay(dash);
-      return pills.replaceChildren(...submissionPills(dash));
+      return pills.replaceChildren(submissionBoard(dash));
     }
     lockToday(true); // 141차: 줄은 그대로(숨기지 않음) — 그 날을 받는 동안 오늘 것만 잠금
     shown = null; // 그 날 제출을 받기 전엔 [이름 바꾸기]가 앞 날짜로 바꾸지 않게
@@ -476,7 +493,7 @@ function todaySection(dash, handlers) {
       if (my !== seq || !pills.isConnected) return;
       const view = dayView(dash, res, day);
       showDay(view);
-      pills.replaceChildren(...submissionPills(view));
+      pills.replaceChildren(submissionBoard(view));
     }, (e) => {
       if (my !== seq || !pills.isConnected) return;
       const line = el('span', 'load-error', `${apiErrorText(e, { bad_request: '이 날짜는 볼 수 없습니다' })} `);

@@ -379,7 +379,14 @@ body.in-app > #app-header { position: sticky; top: 0; z-index: 60; display: flex
 .pill.pick[aria-pressed="false"] { opacity: .6; }
 .survey-dl { display: inline-flex; align-items: center; gap: 8px; }
 .rst-warn { color: var(--wait); font-size: 12px; }
-.pill-video { color: var(--ok); font-size: 12px; } /* 155차 제출 줄 「영상 완료」 */
+/* 12-20 제출 줄 네 칸: 위 조사·아래 영상 조사 / 왼쪽 완료·오른쪽 미완료 */
+.sub-board { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px; width: 100%; align-items: stretch; }
+.sub-head { font-size: 12px; font-weight: 600; padding: 0 2px; }
+.sub-head.done { color: var(--ok); }
+.sub-head.wait { color: var(--wait); }
+.sub-row { align-self: center; font-size: 13px; color: var(--ink-2); white-space: nowrap; padding-right: 4px; }
+.sub-cell { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; min-width: 0; min-height: 40px; padding: 6px; border: 1px solid var(--hair); border-radius: var(--r-xs); }
+.sub-empty { align-self: center; color: var(--muted); font-size: 13px; }
 /* 157차 영상 조사 현황 제목 옆 완료율 막대 */
 .video-progress { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .video-bar { display: inline-block; width: 160px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
@@ -1474,8 +1481,11 @@ select:disabled { cursor: default; }
   .done-nav > .dl-menu { display: contents; }
   .done-nav .dl-menu > .btn, .done-nav > .upload-rename-open { grid-column: span 2; width: 100%; min-height: 36px; justify-content: center; margin: 0; white-space: nowrap; padding: 0 6px; }
   .today > .sub-nav { margin-right: 0; }
-  .sub-pills { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; width: 100%; }
-  .sub-pills > .pill { width: 100%; justify-content: flex-start; }
+  /* 12-20 네 칸: 좁으면 줄 이름(조사·영상 조사)을 두 칸 위 한 줄로, 이름표는 칸 폭 */
+  .sub-board { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .sub-corner { display: none; }
+  .sub-row { grid-column: 1 / -1; padding-top: 4px; }
+  .sub-cell > .pill { width: 100%; justify-content: flex-start; }
 
   /* 오늘 제출 단추: 두 칸 같은 폭 */
   .survey-upload { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
