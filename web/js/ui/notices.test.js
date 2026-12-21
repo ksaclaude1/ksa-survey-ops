@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterNotices, hasNewNotice, CATEGORIES, noticeFileName, isImage, NOTICE_EXT } from './notices.js';
+import { filterNotices, hasNewNotice, CATEGORIES, noticeFileName, isImage, NOTICE_EXT, MAX_NOTICE_FILE, getNoticeFile } from './notices.js';
+
+test('12-21 공지 첨부 한 개 500 MB까지 · 받기는 크기를 넘겨 조각으로(callBytesRanged)', async () => {
+  assert.equal(MAX_NOTICE_FILE, 500 * 1024 * 1024);
+  const seen = [];
+  await getNoticeFile({ name: 'nx_a.zip', size: 300 }, (...a) => { seen.push(a); return new ArrayBuffer(0); });
+  assert.deepEqual(seen, [['notice_file_get', { name: 'nx_a.zip' }, 300]]);
+});
 
 const L = [
   { id: 1, category: '일반', title: '제다 조사 일정', body: '11월 말까지', author: '배준호' },

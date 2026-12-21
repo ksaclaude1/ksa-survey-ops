@@ -39,7 +39,13 @@ test('12-16 공지 첨부: 올리기(관리자)·목록·받기(누구나)', asy
   const bad = async (f: Record<string, unknown>) => (await call(h, admin, { action: 'asset_sessions', files: [{ ...desc[0], ...f }] })).status;
   assert.equal(await bad({ name: '현장.png' }), 400); // 앞머리 없음
   assert.equal(await bad({ name: 'nmj3k2a1x_x.exe' }), 400); // 받지 않는 확장자
-  assert.equal(await bad({ size: 60 * 1024 * 1024 }), 413);
+  // 12-21(사용자 「500mb 로 올려줘」): 한 개 500 MB까지 — 전체 업로드 상한(upload_rules 200 MB)보다 커도 세션·조각 중계가 받는다
+  const MB500 = 500 * 1024 * 1024;
+  assert.equal(await bad({ size: MB500 + 1 }), 413);
+  const big = (await (await call(h, admin, { action: 'asset_sessions', files: [{ ...desc[1], name: 'nmj3k2a1w_추출영상.zip', size: MB500 }] })).json()) as { results: { url: string }[] };
+  const probe = await h(new Request('https://x.test/', { method: 'POST', body: new Uint8Array(0), headers: {
+    Authorization: `Bearer ${admin}`, 'X-Action': 'asset_chunk', 'X-Upload-Url': big.results[0].url, 'X-Chunk-Start': '-1', 'X-Total-Size': String(MB500) } }));
+  assert.equal(probe.status, 200);
   const { results } = (await (await call(h, admin, { action: 'asset_sessions', files: desc })).json()) as { results: { url: string }[] };
   for (const [i, r] of results.entries()) {
     const res = await h(new Request('https://x.test/', { method: 'POST', body: files[i].bytes, headers: {
@@ -64,6 +70,12 @@ test('12-16 공지 첨부: 올리기(관리자)·목록·받기(누구나)', asy
   const doc = await call(h, surveyor, { action: 'notice_file_get', name: files[1].name });
   assert.equal(doc.headers.get('Content-Type'), 'application/pdf');
   assert.match(doc.headers.get('Content-Disposition') ?? '', /^attachment;/);
+  // 12-21 큰 첨부는 조각으로(Edge 실행 시간) — {offset, length, size}, size가 다르면 409 changed
+  const part = await call(h, surveyor, { action: 'notice_file_get', name: files[1].name, offset: 1, length: 3, size: pdf.length });
+  assert.equal(part.status, 200);
+  assert.equal(part.headers.get('Content-Length'), '3');
+  assert.deepEqual(new Uint8Array(await part.arrayBuffer()), pdf.slice(1, 4));
+  assert.equal((await call(h, surveyor, { action: 'notice_file_get', name: files[1].name, offset: 0, length: 3, size: 99 })).status, 409);
   assert.equal((await call(h, surveyor, { action: 'notice_file_get', name: 'nmj3k2a1z_없음.png' })).status, 404);
   assert.equal((await call(h, surveyor, { action: 'notice_file_get', name: '../설치/KSA_Uploader.exe' })).status, 400);
 });

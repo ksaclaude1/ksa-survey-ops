@@ -2,7 +2,7 @@
 // 누구나 읽기 · 관리자만 쓰기·고치기·지우기(서버 SQL도 본다). 목록은 열 때 한 번 받고, 검색·카테고리 거르기는 받은 목록에서(DB 요청 없음).
 // 새 글 표시: 대시보드 응답의 notice_latest.id > 이 브라우저가 마지막으로 본 id(localStorage — DB를 안 쓴다).
 import { el, button } from './dom.js';
-import { call, callBytes, sendChunk } from '../api.js';
+import { call, callBytesRanged, sendChunk } from '../api.js';
 import { md5Blob } from '../lib/md5.js';
 import { UPLOAD_CHUNK_BYTES } from '../config.js';
 import { apiErrorText } from './errors.js';
@@ -87,7 +87,10 @@ export function filterNotices(list, q, cat = '') {
 export const NOTICE_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.pdf', '.txt', '.csv', '.xlsx', '.xls', '.docx', '.doc', '.pptx', '.ppt',
   '.hwp', '.hwpx', '.zip', '.7z', '.kml', '.kmz', '.geojson', '.json', '.shp', '.shx', '.dbf', '.prj', '.cpg', '.mp4', '.mov'];
 const IMG_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'];
-const MAX_FILE = 50 * 1024 * 1024;
+// 12-21(사용자 「500mb 로 올려줘」) 한 개 500 MB — 서버 MAX_NOTICE_BYTES와 같은 값. 받기는 크면 조각(callBytesRanged).
+export const MAX_NOTICE_FILE = 500 * 1024 * 1024;
+const MAX_FILE = MAX_NOTICE_FILE;
+export const getNoticeFile = (f, get = callBytesRanged) => get('notice_file_get', { name: f.name }, f.size);
 const MAX_FILES = 10;
 const extOf = (name) => { const i = String(name).lastIndexOf('.'); return i < 0 ? '' : String(name).slice(i).toLowerCase(); };
 export const isImage = (name) => IMG_EXT.includes(extOf(name));
@@ -103,7 +106,7 @@ export function noticeFileName(label, now = Date.now(), rand = Math.random()) {
 export function saveErrorText(e) {
   if (!e?.code) return '파일을 읽지 못했습니다 — 파일이 그대로 있는지 확인하고 다시 붙여 주세요';
   return apiErrorText(e, {
-    too_large: '파일이 너무 큽니다(한 개 50 MB까지) — 그 파일을 빼고 다시 올려 주세요',
+    too_large: '파일이 너무 큽니다(한 개 500 MB까지) — 그 파일을 빼고 다시 올려 주세요',
     md5_mismatch: '파일이 올라가다 깨졌습니다 — [올리기]를 다시 눌러 주세요',
     forbidden: '관리자만 공지를 올리거나 고칠 수 있습니다',
   });
@@ -158,9 +161,10 @@ export function openNotices(me, onSeen = () => {}, opts = {}) {
   let list = [];
   const open = new Set(opts.expand ? [Number(opts.expand)] : []);
   const blobs = new Map(); // 첨부 name → blob 주소(한 번 받은 것은 다시 안 받음)
-  const blobOf = (name) => {
+  const blobOf = (f) => {
+    const { name } = f;
     if (!blobs.has(name)) {
-      blobs.set(name, callBytes('notice_file_get', { name }).then((buf) => URL.createObjectURL(new Blob([buf], { type: isImage(name) ? `image/${extOf(name).slice(1).replace('jpg', 'jpeg')}` : 'application/octet-stream' }))));
+      blobs.set(name, getNoticeFile(f).then((buf) => URL.createObjectURL(new Blob([buf], { type: isImage(name) ? `image/${extOf(name).slice(1).replace('jpg', 'jpeg')}` : 'application/octet-stream' }))));
       blobs.get(name).catch(() => blobs.delete(name)); // 실패하면 다음에 다시
     }
     return blobs.get(name);
@@ -175,14 +179,14 @@ export function openNotices(me, onSeen = () => {}, opts = {}) {
         const img = el('img');
         img.alt = f.label;
         a.append(img);
-        blobOf(f.name).then((url) => { img.src = a.href = url; }, () => a.replaceChildren(el('span', 'nt-meta', `사진을 못 불러옴: ${f.label}`)));
+        blobOf(f).then((url) => { img.src = a.href = url; }, () => a.replaceChildren(el('span', 'nt-meta', `사진을 못 불러옴: ${f.label}`)));
         box.append(a);
       } else {
         const b = button(`⬇ ${f.label} (${sizeText(f.size)})`, async () => {
           b.disabled = true;
           try {
             const a = el('a');
-            a.href = await blobOf(f.name);
+            a.href = await blobOf(f);
             a.download = f.label;
             a.click();
           } catch (e) {
@@ -297,14 +301,14 @@ export function openNotices(me, onSeen = () => {}, opts = {}) {
       for (const f of pick.files) {
         if (keep.length + adds.length >= MAX_FILES) { msg.textContent = `첨부는 ${MAX_FILES}개까지입니다`; break; }
         if (!NOTICE_EXT.includes(extOf(f.name))) { msg.textContent = `붙일 수 없는 종류입니다: ${f.name}`; continue; }
-        if (f.size > MAX_FILE) { msg.textContent = `50 MB가 넘습니다: ${f.name}`; continue; }
+        if (f.size > MAX_FILE) { msg.textContent = `500 MB가 넘습니다: ${f.name}`; continue; }
         if (!f.size) continue;
         adds.push(f);
       }
       pick.value = '';
       drawFiles();
     });
-    attach.append(el('label', null, '첨부(사진·문서, 10개·한 개 50 MB까지 — 사진은 글 안에 보입니다)'), pick, fileList);
+    attach.append(el('label', null, '첨부(사진·문서, 10개·한 개 500 MB까지 — 사진은 글 안에 보입니다)'), pick, fileList);
     drawFiles();
     const row2 = el('div', 'row');
     row2.append(

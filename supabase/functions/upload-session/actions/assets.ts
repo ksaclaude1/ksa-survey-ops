@@ -6,6 +6,7 @@ import { asObject, isCalendarDay, validSegment, validateFile as validateUploadSh
 import { HttpError } from '../errors.ts';
 import { boundaryDir, ETC_BASE_NAME, ETC_IMPORT_RE, etcBaseDir, etcDir, installerDir, mainBoundaryDir, networkDir, networkKsaDir, noticeDir } from '../paths.ts';
 import type { Db } from '../db.ts';
+import { MAX_ETC_CHUNK } from '../etc_merge.ts';
 
 export type Kind = 'boundary' | 'boundary_txt' | 'boundary_main' | 'boundary_main_txt' | 'network' | 'network_ksa' | 'installer' | 'link_compact' | 'etc_base' | 'etc_import' | 'notice';
 // differs(32차): createOnly로 건너뛴 파일이 내용(md5)까지 다를 때 — 화면이 "이미 있음(내용 다름)"과 Drive 확인(R21)을 가른다.
@@ -61,9 +62,10 @@ export function installerNameVersion(name: string): string | null {
 const isInstallerExe = (name: string): boolean => !!INSTALLER_RE.exec(name) && !name.toLowerCase().endsWith('.sha256');
 // ponytail: exe 상한 — 지금 9.6 MB. 함수가 통째로 흘려보내므로 넉넉히 두되 이상한 큰 파일은 막는다.
 export const MAX_INSTALLER_BYTES = 50 * 1024 * 1024;
-// 12-16 공지 첨부: 화면이 붙이는 앞머리 n{시각36진}{임의}_ + 원래 이름. 한 파일 50 MB(함수가 통째로 흘려보낸다).
+// 12-16 공지 첨부: 화면이 붙이는 앞머리 n{시각36진}{임의}_ + 원래 이름. 12-21 한 파일 500 MB(사용자 「500mb 로 올려줘」) —
+// 전체 업로드 상한(upload_rules max_file_bytes)보다 커도 공지만 받는다. 받기는 크면 조각(offset·length, control_info_get과 같은 규칙).
 export const NOTICE_RE = /^n[0-9a-z]{6,24}_[^/\\:*?"<>|\x00-\x1f]{1,90}$/u;
-export const MAX_NOTICE_BYTES = 50 * 1024 * 1024;
+export const MAX_NOTICE_BYTES = 500 * 1024 * 1024;
 
 const MAX_FILES_PER_REQUEST = 600;
 // 파일마다 Drive 호출 2번(자리표시·세션 시작) — 차례로 하면 600개에 수백 초라 화면 타임아웃·게이트웨이(150초)에 걸렸다
@@ -117,7 +119,7 @@ function parseFile(raw: unknown, rules: Rules, today: string): AssetFile {
   const fixedName = kind === 'installer' ? installerName(name) : fixed?.get(name.toLowerCase());
   if ((fixed || kind === 'installer') && !fixedName) badRequest();
   // size·md5 모양은 sessions.ts와 같은 규칙(validateFile) — rel은 안 쓰이니 name을 그대로 넘긴다.
-  validateUploadShape({ rel: name, size: size as number, md5: md5 as string }, rules);
+  validateUploadShape({ rel: name, size: size as number, md5: md5 as string }, kind === 'notice' ? { ...rules, max_file_bytes: MAX_NOTICE_BYTES } : rules);
   if (kind === 'installer' && (size as number) > MAX_INSTALLER_BYTES) throw new HttpError(413, 'too_large');
   if (kind === 'link_compact' && !COMPACT_RE.test(name)) badRequest();
   if (kind === 'link_compact' && (size as number) > MAX_COMPACT_BYTES) throw new HttpError(413, 'too_large');
@@ -609,14 +611,23 @@ const NOTICE_TYPE: Record<string, string> = {
 
 /** 12-16 공지 첨부 받기 {name} → 바이트(스트림). 로그인한 누구나(app_me). 사진은 화면이 바로 보이게 inline, 나머지는 attachment. */
 export async function noticeFileGet(storage: Storage, db: Db, actor: string, body: unknown): Promise<Response> {
-  const { name } = asObject(body);
+  const { name, offset, length, size } = asObject(body);
   if (typeof name !== 'string' || !NOTICE_RE.test(name) || !validSegment(name)) badRequest();
+  const ranged = offset !== undefined || length !== undefined;
+  if (ranged && !(Number.isInteger(offset) && (offset as number) >= 0 && Number.isInteger(length)
+    && (length as number) >= 1 && (length as number) <= MAX_ETC_CHUNK && Number.isInteger(size))) badRequest();
   await db.rpc('app_me', { p_actor: actor });
   const folder = await storage.findPath(noticeDir());
   const file = folder ? (await storage.listFiles(folder)).find((f) => f.name === name && f.md5 !== '') : undefined;
   if (!file) throw new HttpError(404, 'not_found');
   if (file.size > MAX_NOTICE_BYTES) throw new HttpError(413, 'too_large');
-  const stream = await storage.getBytes(file.id);
+  let range: [number, number] | undefined;
+  if (ranged) {
+    if (size !== file.size) throw new HttpError(409, 'changed');
+    if ((offset as number) >= file.size) badRequest();
+    range = [offset as number, Math.min(file.size, (offset as number) + (length as number)) - 1];
+  }
+  const stream = await storage.getBytes(file.id, range);
   if (!stream) throw new HttpError(500, 'internal');
   const type = NOTICE_TYPE[extOf(name)] ?? 'application/octet-stream';
   return new Response(stream, {
@@ -625,7 +636,7 @@ export async function noticeFileGet(storage: Storage, db: Db, actor: string, bod
       'Content-Type': type,
       'Content-Disposition': `${type.startsWith('image/') ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`,
       'Cache-Control': 'private, max-age=3600',
-      'Content-Length': String(file.size),
+      'Content-Length': String(range ? range[1] - range[0] + 1 : file.size),
     },
   });
 }
@@ -661,7 +672,8 @@ export function chunkHeaders(h: Headers, rules: Rules): { url: string; start: nu
   if (!INT_RE.test(totalText)) badRequest();
   const start = Number(startText);
   const total = Number(totalText);
-  if (total < 1 || total > rules.max_file_bytes || start >= total) badRequest();
+  // 조각만 봐서는 종류를 모른다 — 공지 상한까지 받는다(실제 크기는 세션을 낼 때 종류별로 이미 막았다)
+  if (total < 1 || total > Math.max(rules.max_file_bytes, MAX_NOTICE_BYTES) || start >= total) badRequest();
   return { url, start, total };
 }
 
